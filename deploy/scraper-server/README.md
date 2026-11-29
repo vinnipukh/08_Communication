@@ -24,6 +24,7 @@ Diğer 04 kaynakları GitHub Actions'ta (`scraper_04_utilities.yml`).
   .env                     opsiyonel ayarlar
   InflationItems/Codes/08_Communication/...              scraper kodu
   InflationItems/Datas/08_Communication/<Mağaza>/*.csv   çıktı
+  InflationItems/Datas/Marketplace/<Pazaryeri>/*.csv     pazaryeri çıktısı (PTT AVM)
   InflationItems/Datas/04_Housing/{IGDAS,Baskentgaz,Izmirgaz,ISKI}/*.csv   04 çıktısı
   server_logs/<scraper>_<tarih>.log   her çalıştırmanın tam logu
   log.txt                  her çalıştırma için tek satır: OK / FAILED / TIMEOUT / SKIPPED (+ " · push: …")
@@ -121,6 +122,8 @@ Bellek = USS (process'e özel bellek, Chrome alt process'leri dahil).
 | 03:15 | iski (TÜİK 04: İSKİ su birim fiyatları) | ~0.2 dk (sunucu, 2026-10-28) | 3 | düşük | 10 dk | yok |
 | 03:35 | beymen | 10.5 dk | 10.659 | 22 MB | 45 dk | sadece 403 gelirse |
 | 04:35 | vatan | ~19 dk (yavaşlatıldı, ~45 dk bekle) | 5.497 | ~105 MB | 120 dk | yok |
+| kuyrukta vatan'dan sonra | pttavm | ~0.2 dk (2026-11-27, geliştirici PC'si) | ~22.500 | ~60 MB | 30 dk | yok |
+| kuyrukta pttavm'den sonra | n11 | ~2.5 dk (2026-11-28, 2 istek/sn; 4 istek/sn'de Cloudflare 429) | ~5.800 | ~35 MB | 30 dk | yok |
 | 06:55 | telecom (mobil tarifeler: Turkcell, Vodafone, NetGSM, Türk Telekom) | ~40 dk | ~820 | düşük | 90 dk | yok |
 | 08:35 | internet (ev interneti: Superonline, Vodafone, Kablonet, Milleni, TurkNet, Türk Telekom, GIBIRNet) | ~25 dk | ~400 | ~300 MB (kısa Chrome) | 75 dk | TurkNet için tek seferlik headless Chrome (Cloudflare çerezi) |
 | 10:00 | streaming (Netflix, Disney+, HBO Max, Amazon Prime, Apple TV+, YouTube Premium, Spotify, MUBI, TV+, Tivibu, GAİN, tabii) | ~1 dk | ~40 | ~300 MB (kısa Chrome) | 15 dk | tabii için tek seferlik headless Chrome |

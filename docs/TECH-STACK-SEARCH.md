@@ -354,6 +354,7 @@ GitHub topics: `topic:web-scraping`, `topic:computer-use`, `topic:agent-skills`,
 - [x] **Streaming subscription scraper (2026-10-09)** — `InflationItems/Codes/Telecom/streaming.py` (cron server job `streaming`) for TÜİK "Dijital içerik / streaming platform aboneliği": 12 services, one public page each, plain HTTP with a Turkish `Accept-Language` (YouTube/MUBI localise plan names and prices). Trial/first-month promos (Spotify "İlk 1 ay ₺0", TOD "İlk Ay 9₺") are skipped in favour of the regular price. tabii Premium is read from the rendered page with one headless Chrome visit (its price is filled client-side). Not collected: Exxen, Hepsiburada Premium, Paramount+. 2026-10-22: MUBI moved from the IP-geolocated page JSON to `api.mubi.com/v4/subscription_plans` with `Client-Country: TR` after the US GitHub runner wrote USD prices; non-TRY plans now fail the service instead of being written.
 - [x] **Home internet scraper (2026-10-08)** — `InflationItems/Codes/Telecom/internet.py` (cron server job `internet`) for TÜİK `0833001`: Superonline (sitemap → `GetCampaignDetail.offers[]`), Vodafone Net cards, Kablonet tables (turksatkablo.com.tr; AIA intermediate added to the certifi bundle because the server sends only its leaf cert), Milleni card data-attributes, TurkNet `/tarifelerimiz` via cookie factory (headless undetected-Chrome → `__cf_bm` + UA → curl_cffi; the TLS fingerprint decides: every curl_cffi 0.15 profile gets 403, the 0.16 newest `chrome` profile passes cookieless), Türk Telekom `evde-internet` sitemap detail pages. Closed TT offers ("müşteri alımına kapatılmıştır") and expired Superonline campaigns are skipped. **GIBIRNet added 2026-10-22** as a seventh provider (no browser: server-rendered cards + RSC `packagePrices`; the prepaid campaign is skipped after its stated end date).
 - [x] **08_Communication layout (2026-10-11)** — tech + telecom scrapers follow the upstream TÜİK 01-13 layout: code `InflationItems/Codes/08_Communication/<Retailer>/` (telecom code `08_Communication/Telecom/`), data flat `InflationItems/Datas/08_Communication/<Retailer>/*.csv` (no Internet/Streaming/Repair sub-folders). Home internet and repair files carry a kind suffix (`vodafone_internet_*`, `huawei_repair_*`) because they share retailer folders with mobile tariffs / tech products. `turkey_inflation.py` reads the sector as `08_Communication` and keeps telecom CSVs (`operator` column) out of the pool.
+- [x] **Marketplace grouping (2026-11-28)** — multi-seller marketplaces (pazaryeri) sit outside the TÜİK sector folders, because one platform covers many item codes and does not belong to 08 alone: code `InflationItems/Codes/Marketplace/<Pazaryeri>/`, data `InflationItems/Datas/Marketplace/<Pazaryeri>/*.csv`. Members: PTT AVM (moved out of `08_Communication/PttAvm`) and n11 (2026-11-28); Hepsiburada belongs here when it is added. Own-stock retailers (Vatan, Beymen, Samsung, …) stay inside their sector folder.
 
 ---
 
@@ -895,3 +896,116 @@ and `go.buy.mi.com/tr/v2/item/category/nav` (category tree). A `curl_cffi` Chrom
 homepage first (cookies `xm_geo`, `xm_user_bucket`) gets both with HTTP 200; no browser and no anti-bot cookie
 are needed. One full run: ~120 requests, ~2.5 min, 298 products / 535 variant rows with numeric prices,
 TÜİK codes from the leaf category. Details: `InflationItems/Codes/08_Communication/Xiaomi/README.md`.
+
+## 3.19 PTT AVM scraper, parallel JSON API instead of a browser (2026-11-27)
+
+PTT AVM (`www.pttavm.com`) serves a React Router + TanStack Query app, but the listing pages are only a
+view: two `curl_cffi` JSON endpoints on `https://bff.pttavm.com` carry everything and answer without a
+cookie, a token, Cloudflare or even a homepage visit.
+
+| Endpoint | What it returns |
+|---|---|
+| `GET /api/v1/search?query=&searchType=Category&category=<slug>&size=&page=&sort=&price=` | one page of products with `priceInfo` (regular / discounted, numbers), `category_tree`, `url`, rating, shop |
+| `GET /api/v1/search/facets?query=&searchType=Category&category=<slug>&price=` | the category facet (label, `count`, children as `<slug>-c-<id>`) and the node's price bands (`:700`, `700:1000`, …) |
+
+Findings that shaped the scraper:
+
+- **`page` is 0-based.** `page=0` is the first page; `page=1` is already the second one. Assuming 1-based
+  pagination (the usual case, and what the first version did) silently drops the first `size` products of
+  every query and returns an empty list for any query with `total <= size` — which looks like "small
+  categories have no products".
+- **`size` is capped at 72 and `page` at 49** (`size=76`, `page=50` → HTTP 400 `ERR1001`). One query
+  therefore exposes at most `size * 50` products: 1.200 at the default `size=24`, 3.600 at 72. A leaf
+  category such as `cep-telefonu-kilifi-c-175` (722k products) can only be crawled through price strata.
+- **`price=min:max`** (`:700`, `700:1000`, `8500:`) filters a query, and the facets endpoint recomputes the
+  bands *for the filtered range* — so a too-large stratum can be split recursively until its parts fit
+  under the 50-page cap. The facets' own `price` bucket counts are 0, the band boundaries are real.
+- **Facet counts are approximate**: they include unpublished products (a category listed as 767 gave 554
+  unique products) and offset pagination shifts between requests, so pages overlap. De-duplicating by
+  product id is mandatory, not cosmetic.
+- `priceInfo.discountRate` is always 0 in listings; `discount_rate` in the CSV is derived from
+  `regularPrice` vs `discountedPrice`.
+- No throttling at 16 parallel workers (~0.1-0.35 s per answer, CDN-cached), so the scraper runs a thread
+  pool of 12 with one `curl_cffi` session per thread. A 30-minute endurance run (2026-11-27, 4 workers,
+  `--rate-limit 100`, `--size 1` to keep the data bounded) sent **152.686 requests at 85 req/s and received
+  152.686 × HTTP 200** — zero 429/403/5xx, p95 flat at 45-65 ms the whole time, no queueing as the rate
+  climbed from 66 to 85 req/s. The only real limit is the 50-page query cap, not a rate limit.
+- The site is a marketplace: sellers put pear saplings under "Dizüstü Bilgisayarlar" and sewing-machine
+  bags under phone cases. The API's own `category_tree` is still the best hint available, and it is what
+  the CSV's `site_category` / `site_category_path` columns record.
+
+Design: breadth-first walk of the category facet (leaves only) → per-leaf price strata → parallel page
+probes whose `actualTotalCount` decides how many further pages each stratum has. One measured default run
+(Elektronik + Foto & Kamera, one page per stratum): 1.503 requests, ~7 s, 22.542 unique products (14.874 in
+the 08 basket), 6,5 MB; `--tech-only` 17.489 rows; `--max-pages 0` reads every page the API hands out.
+Details: `InflationItems/Codes/Marketplace/PttAvm/README.md`.
+
+No browser was needed or added: the whole source is two JSON endpoints, so the expensive part (a keyed
+stealth Chromium) buys nothing here. CloakBrowser was suggested again on 2026-11-27; the repo now advertises
+87 source-level patches, `humanize=True` and a free-trial key, but the G0 verdict in the driver table above
+(2026-08-16: every launch hit the enterprise-Turnstile interstitial, proprietary binary, key required) still
+stands, and its cost would only make sense for the sources that really are blocked — Vatan's Cloudflare 1015
+and TOD's CloudFront 403 — not for this one.
+
+Full-crawl ceiling (measured 2026-11-27, `--max-pages 0 --size 72 --workers 4 --rate-limit 85`):
+58.191 requests in 19,9 min, **2.965.992 unique rows (75,1 % of the 3.949.799 listings the site
+advertises)**, 58.191 × HTTP 200 and no throttling. What stops it at 75 % is the API, not blocking:
+50 pages × 72 = 3.600 products per (category, price-range, sort), five disjoint sort orders → 18.000
+per price point, and no further axis works (`renk` / `indirimli_urunler` / `kapida_odeme` are ignored
+by the API; the brand facet is truncated at 50 values and covers only the ~14 % of products that carry
+a brand). Two cursor bugs had to be fixed to get there: with `relevance` sorting the first page holds
+the priciest items (the cursor stalled after one wave), and a leaf used to stop at its first flat-price
+block instead of stepping one kuruş past it (Kılıflar: 44.576 → 525.393 rows).
+
+The scraper was rewritten on `curl_cffi.AsyncSession` (2026-11-28): `--workers 4|8|12` is the number of
+sessions in flight (one per worker, no extra semaphore) and `--rate-limit` is an independent global cap.
+Measured on the same 1.161-request tech sweep: 4 workers 21,0 s (55 req/s), 8 → 12,7 s (92 req/s), 12 → 12,7 s
+(91 req/s) — at the default 100 req/s cap the worker count stops mattering between 8 and 12; with the cap off,
+8 → 7,0 s (165 req/s) and 12 → 5,4 s (216 req/s). All three produce identical row counts, and a single leaf gains
+little from more workers because the price-cursor waves are sequentially dependent.
+
+## 3.20 n11 scraper, mobile JSON API behind Cloudflare rate limiting (2026-11-28)
+
+n11 (`www.n11.com`) server-renders its listing pages, but the products on them come from the app's own
+endpoint, `GET https://mobileapi.n11.com/mobileapi/rest/search`. Plain `curl_cffi` (Chrome TLS) is enough —
+no browser, no cookie — provided each request carries the `Authorization` header that every n11 page
+embeds in its `window.model` JSON: `api_key=web, api_hash=<32 hex>, api_random=<20 hex>`. The header is not
+bound to the cookie jar (it works from a bare session) but it rotates per page load, so it is fetched once
+per run and refreshed on 401.
+
+| Parameter | Effect |
+|---|---|
+| `categoryUrl=/telefon-ve-aksesuarlari/cep-telefonu` | category listing; the response's `categories[].categoryDTO.seoUrl` + `hasChild` is the whole category tree (container roots such as `/elektronik` answer HTTP 400 `SEARCH_FILTER_REQUIRED`) |
+| `pg=1..50` | 1-based; **20 products per page, fixed** (`ps`/`size`/`itemsPerPage` are ignored) → 1.000 products per query, `pg=51` answers 200 with an empty list and `totalCount=0` |
+| `withProduct=true` | without it the answer carries filters only (60 KB) and no `productListingItems` (180 KB with) |
+| `srt` | `NUMARA11` (smart relevance), `PRICE_LOW`, `PRICE_HIGH`, `NEWEST`, `SALES_VOLUME`, `REVIEWS`; the six windows are disjoint |
+| `minp` / `maxp` | price bounds, **inclusive**; `totalCount` recomputes for the filtered range |
+
+Findings that shaped the scraper:
+
+- **Cloudflare 429 (error 1015) is the real limit, and it is a ban, not a pace.** 2 req/s sustained for
+  60 s → 118/118 HTTP 200; 4 req/s for 60 s → 30/229 HTTP 429; a 400 req/s burst kept the API closed for
+  ~90-120 s, during which every request at any pacing got 429. So the default is `--rate-limit 2` with four
+  workers, and a 429 stops *all* workers (`--ban-sleep`, escalating 60 → 120 → 180 s) because the block is
+  IP-wide. The daily run (303 requests) never saw one.
+- **`PRICE_LOW` is only approximately ascending** (it sorts on the cart price): pages show 400,05 → 447,18 →
+  380,11. A price *cursor* on it is therefore unsound: on a real clothing leaf (`kadin-gomlek`, 15.827
+  listings) reading page 1-50 and advancing `minp` to the last price read collected **7.743 rows (49 %)**
+  in 10 min — page 50 is not the 1.000 cheapest listings, so each window loses whatever sorting noise
+  pushed behind the cap. Exhaustive mode now **bisects on the `minp`/`maxp` filters** (real filters) at each
+  band's median price and reads every band's pages concurrently: same leaf **16.860 rows (106 % of the
+  site's own count) in 9,1 min at 2 req/s, 1.080 requests (0,064 per listing)**. Flat price points that
+  cannot be split are swept under the six sort orders until an order adds nothing new.
+- **`totalCount` is approximate** (unpublished listings included, pagination drift): the keyboard leaf claims
+  3.396 and yields 3.519 unique listings.
+- **Price fields**: `displayPrice` is the shelf price (the CSV's `price`), `oldPrice` is the struck-through
+  list price (formatted "24.809 TL" → `regular_price`), `price` is the *cart* price behind the "SEPETTE"
+  badge and is deliberately not used; `discountRate` is `%0`/null in listings, so `discount_rate` is derived.
+
+Design: a curated list of 101 n11 leaf categories covering the TÜİK 08 items (`--full-tree` walks the whole
+electronics tree instead, `--tech-only` drops white goods / small appliances / consoles / stationery) →
+page 1 of three sort axes per leaf (cheapest / most expensive / relevance = 60 products spread over the
+price distribution) → de-duplicate by listing id → `tuik08.classify(title, leaf label)`. `--max-pages 0`
+switches to the price cursor for inventory work; `--max-pages N` reads N pages per sort. Measured default
+run: 304 requests, 152 s at 2 req/s, 5.821 unique rows (5.425 in the 08 basket), 1,8 MB.
+Details: `InflationItems/Codes/Marketplace/n11/README.md`.

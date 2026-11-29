@@ -23,7 +23,7 @@ fi
 # files copied from Windows may carry CRLF
 sed -i 's/\r$//' "$ROOT"/bin/*.sh
 chmod +x "$ROOT"/bin/*.sh
-mkdir -p server_logs export InflationItems/Datas/08_Communication InflationItems/Datas/09_Recreation
+mkdir -p server_logs export InflationItems/Datas/08_Communication InflationItems/Datas/Marketplace InflationItems/Datas/09_Recreation
 
 echo "== 2/6 time zone -> Europe/Istanbul"
 timedatectl set-timezone Europe/Istanbul

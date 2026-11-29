@@ -38,6 +38,8 @@ TECH=(
   dr:08_Communication/DR/dr
   beymen:08_Communication/Beymen/beymen
   vatan:08_Communication/VatanComputer/vatan_computer
+  pttavm:Marketplace/PttAvm/pttavm
+  n11:Marketplace/n11/n11
   "naturalgas:04_Housing/IGDAS/igdas 04_Housing/Baskentgaz/baskentgaz 04_Housing/Izmirgaz/izmirgaz"
   iski:04_Housing/ISKI/iski
 )

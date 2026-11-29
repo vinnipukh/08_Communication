@@ -24,7 +24,7 @@ The server pushes each job's CSVs to `main` itself (`deploy/scraper-server/bin/p
 `GIT_PUSH=1`): `InflationItems/Datas/08_Communication/`, `InflationItems/Datas/09_Recreation/` and, from
 `04_Housing/`, only `IGDAS`, `Baskentgaz`, `Izmirgaz` and `ISKI`. A Telegram summary of each day's runs (`deploy/scraper-server/bin/daily_report.sh`) goes
 out at 06:50 (tech + 04 jobs) and 12:10 (telecom jobs). Each job starts only after the previous one's timeout
-(+2 min kill grace) plus at least 8 min has passed, so a job that hits its timeout never delays the next one. The ten 08 scrapers also have GitHub Actions workflows (`scraper_<name>.yml`), now manual-only
+(+2 min kill grace) plus at least 8 min has passed, so a job that hits its timeout never delays the next one. The eleven 08 scrapers also have GitHub Actions workflows (`scraper_<name>.yml`), now manual-only
 (`workflow_dispatch`, schedule removed 2026-10-27 so the two sources don't write the same files). Each one
 calls `_communication_scraper.yml`. That workflow installs `deploy/scraper-server/requirements.txt`, runs the server's
 own `bin/run_scraper.sh <name>` (the same script map and timeouts) with `TZ=Europe/Istanbul`, then commits
@@ -43,6 +43,8 @@ failing, disable only that workflow.
 | 03:15 | 00:15 | Water — İSKİ (TÜİK 04) | — / `iski` | `InflationItems/Codes/04_Housing/Water/scraper.py --source iski` | `InflationItems/Datas/04_Housing/ISKI/*.csv` |
 | 03:35 | 00:35 | Beymen | `scraper_beymen.yml` / `beymen` | `InflationItems/Codes/08_Communication/Beymen/scraper.py` | `InflationItems/Datas/08_Communication/Beymen/*.csv` |
 | 04:35 | 01:35 | Vatan | `scraper_vatan.yml` / `vatan` | `InflationItems/Codes/08_Communication/VatanComputer/vatan_comp.py` | `InflationItems/Datas/08_Communication/VatanComputer/*.csv` |
+| 04:35'ten sonra | — | PTT AVM (Elektronik + Foto & Kamera, paralel JSON API) | `scraper_pttavm.yml` / `pttavm` | `InflationItems/Codes/Marketplace/PttAvm/scraper.py` | `InflationItems/Datas/Marketplace/PttAvm/*.csv` |
+| 04:35'ten sonra | — | n11 (TÜİK 08 yaprak kategorileri, JSON API, 2 istek/sn) | `scraper_n11.yml` / `n11` | `InflationItems/Codes/Marketplace/n11/scraper.py` | `InflationItems/Datas/Marketplace/n11/*.csv` |
 | 06:55 | 03:55 | Telecom — mobile tariffs (Turkcell, Vodafone, NetGSM, Türk Telekom) | `scraper_telecom.yml` / `telecom` | `InflationItems/Codes/08_Communication/Telecom/scraper.py` | `InflationItems/Datas/08_Communication/<Operator>/*.csv` |
 | 08:35 | 05:35 | Telecom — home internet (Superonline, Vodafone, Kablonet, Milleni, TurkNet, Türk Telekom, GIBIRNet) | `scraper_internet.yml` / `internet` | `InflationItems/Codes/08_Communication/Telecom/internet.py` | `InflationItems/Datas/08_Communication/<Provider>/*_internet_*.csv` |
 | 10:00 | 07:00 | Telecom — streaming subscriptions (12 services; TOD removed 2026-10-28) | `scraper_streaming.yml` / `streaming` | `InflationItems/Codes/08_Communication/Telecom/streaming.py` | `InflationItems/Datas/08_Communication/<Service>/*.csv` |

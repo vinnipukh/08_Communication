@@ -12,6 +12,7 @@ ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"  # <rep
 PY="$ROOT/venv/bin/python"
 CODES="$ROOT/InflationItems/Codes/08_Communication"
 TELECOM="$CODES/Telecom"
+MARKETPLACE="$ROOT/InflationItems/Codes/Marketplace"
 HOUSING="$ROOT/InflationItems/Codes/04_Housing"
 RECREATION="$ROOT/InflationItems/Codes/09_Recreation"
 LOG_DIR="$ROOT/server_logs"
@@ -28,6 +29,9 @@ case "$NAME" in
   beymen)   TIMEOUT=45m;  CMD=("$PY" -u "$CODES/Beymen/scraper.py") ;;
   dr)       TIMEOUT=20m;  CMD=("$PY" -u "$CODES/DR/dr_scraper.py") ;;
   vatan)    TIMEOUT=120m; CMD=("$PY" -u "$CODES/VatanComputer/vatan_comp.py") ;;
+  pttavm)   TIMEOUT=30m;  CMD=("$PY" -u "$MARKETPLACE/PttAvm/scraper.py") ;;
+  # daily plan is ~300 requests at 2 req/s (Cloudflare 429s above 4 req/s): ~3 min, 30 min is headroom
+  n11)      TIMEOUT=30m;  CMD=("$PY" -u "$MARKETPLACE/n11/scraper.py") ;;
   telecom)  TIMEOUT=90m;  CMD=("$PY" -u "$TELECOM/scraper.py") ;;
   internet) TIMEOUT=75m;  CMD=("$PY" -u "$TELECOM/internet.py") ;;
   streaming) TIMEOUT=15m; CMD=("$PY" -u "$TELECOM/streaming.py") ;;
@@ -42,7 +46,7 @@ case "$NAME" in
   rec_shops)  TIMEOUT=240m; CMD=("$PY" -u "$RECREATION/run_group.py" shops) ;;
   # D&R stops itself at 285 min and writes what it has, before the hard 300 min timeout kills it
   rec_dr)     TIMEOUT=300m; CMD=("$PY" -u "$RECREATION/DR/dr_scraper.py" --max-minutes 285) ;;
-  *) echo "usage: $0 {samsung|huawei|xiaomi|pozitif|beymen|dr|vatan|telecom|internet|streaming|repair|naturalgas|iski|rec_small|rec_medium|rec_shops|rec_dr}"; exit 2 ;;
+  *) echo "usage: $0 {samsung|huawei|xiaomi|pozitif|beymen|dr|vatan|pttavm|n11|telecom|internet|streaming|repair|naturalgas|iski|rec_small|rec_medium|rec_shops|rec_dr}"; exit 2 ;;
 esac
 
 cd "$ROOT" || exit 1

@@ -8,7 +8,7 @@ on:
   workflow_call:
     inputs:
       scraper:
-        description: run_scraper.sh name (samsung, huawei, xiaomi, pozitif, dr, beymen, vatan, telecom, internet, streaming, repair)
+        description: run_scraper.sh name (samsung, huawei, xiaomi, pozitif, dr, beymen, vatan, pttavm, n11, telecom, internet, streaming, repair)
         required: true
         type: string
 
@@ -61,6 +61,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add InflationItems/Datas/08_Communication/
+          git add InflationItems/Datas/Marketplace/
           if git diff --staged --quiet; then
             echo "No new ${{ inputs.scraper }} data to commit."
             exit 0
