@@ -507,7 +507,9 @@ only). The one-off conversion script was not added to the repository.
 
 ## 3.4 Hepsiemlak rental scraper (2026-10-23)
 
-`InflationItems/Codes/04_Housing/Hepsiemlak/scraper.py`, output `InflationItems/Datas/04_Housing/Hepsiemlak/YYYY-MM-DD.csv`.
+`InflationItems/Codes/04_Housing/Hepsiemlak/scraper.py`, output
+`InflationItems/Datas/04_Housing/Hepsiemlak/<Province>/YYYY-MM-DD.csv` (one folder per province, since
+2026-11-28).
 - Source: `/kiralik?page=N` (all residential rentals, ~68k listings, 24 `li.listingCard`/page, 2,832 pages,
   no page cap, server-rendered). The sitemap (`/sitemap/index.xml` → `ilanDetay-*.xml`) lists the same
   listings as detail URLs (~69k residential rentals) but needs one request each (~57 h at 3 s).
@@ -547,7 +549,8 @@ only). The one-off conversion script was not added to the repository.
   refuses a second run while the pid in `checkpoints/hepsiemlak_<name>.pid` is alive; log in
   `checkpoints/`). On Windows the child gets `CREATE_NO_WINDOW` (a hidden console the browser driver
   inherits): `DETACHED_PROCESS` made Windows open a visible console for the driver, and closing that window
-  killed the crawl. Output `YYYY-MM-DD_<name>.csv`. `--max-listings N` bounds a test run. Each person must
+  killed the crawl. Output `YYYY-MM-DD_<name>.csv` (now `<Province>/YYYY-MM-DD_<name>.csv`, see below).
+  `--max-listings N` bounds a test run. Each person must
   be on their own internet connection, since the rate limit is per IP. Verified 2026-10-24 by launching each
   file from another working directory with `--max-listings 100`, one after another: 100 rows each
   (İstanbul, Ankara, İzmir, Antalya), ~1 min each, one Cloudflare challenge passed in place (Serik).
@@ -577,6 +580,20 @@ only). The one-off conversion script was not added to the repository.
   treated differently by Cloudflare. `scraper.py`: a route that raised an unexpected error used to drop out of
   the queue silently (the run still ended "complete"); it is now retried up to `MAX_ROUTE_FAILURES` (3) with a
   fresh browser, then kept as `lost` in the checkpoint, the run exits 1 and `--resume` retries it.
+- Province folders (2026-11-28): all four people's data is one folder per province,
+  `04_Housing/Hepsiemlak/<Province>/YYYY-MM-DD_<shard>.csv`, named with the province as the site spells it
+  (`İstanbul/`, `Şanlıurfa/`, `Ağrı/` — the `Province` field of the card, like the upstream Sahibinden
+  layout), so a row from a district route of a split province still lands in its province folder and the
+  whole day of one province is in one file per shard. `Crawler` keeps one append-only writer per province
+  folder, opening it on that province's first row (header on creation), and `--resume` rebuilds `seen` from
+  every `*/<file>` of the run (plus a pre-change single file, which is left untouched and never appended to).
+  `launcher.py` counts a day complete when those files have rows, `deploy/hepsiemlak-server/run_shard.sh`
+  sums rows over them for its `log.txt` verdict. No province folders are pre-created: each appears with its
+  first row, and a Turkish province with no listing that day has none. Verified live 2026-11-28:
+  `--route igdir-kiralik sile-kiralik --limit 1 --output test_province_folders.csv` wrote 7 rows to
+  `Iğdır/` and 24 to `İstanbul/` (district route -> province folder); `--max-listings 10` then `--resume`
+  gave 10 + 40 rows in `İstanbul/test_province_folders.csv`, 50 unique `ilanId`, one header. Test files and
+  the folders they created were deleted afterwards.
 
 ## 3.5 EPDK electricity tariff scraper (2026-10-28)
 

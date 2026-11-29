@@ -40,13 +40,18 @@ exec 9>"/tmp/hepsiemlak_$SHARD.lock"
 if ! flock -n 9; then status "SKIPPED: already running"; exit 0; fi
 
 DAY="$(date +%F)"                          # fixed at the start, so a run crossing midnight keeps one file
-OUT="${DAY}_${SHARD}.csv"
+OUT="${DAY}_${SHARD}.csv"                  # file name inside every province folder
 for ((i = 0; i < ${#EXTRA[@]}; i++)); do [ "${EXTRA[i]}" = "--output" ] && OUT="${EXTRA[i+1]}"; done
-CSV="$DATA/$OUT"; CKPT="$CODE/checkpoints/${OUT%.csv}.json"
+CKPT="$CODE/checkpoints/${OUT%.csv}.json"
 RUN_LOG="$LOG_DIR/hepsiemlak_${SHARD}_$(date +%F_%H%M).log"
 
-if [ "$TEST" = 0 ] && [ -f "$CSV" ] && [ ! -f "$CKPT" ] && [ "$(wc -l < "$CSV")" -gt 1 ]; then
-  status "already complete today ($(( $(wc -l < "$CSV") - 1 )) rows)"; exit 0
+# this run's data: one CSV per province folder ($DATA/<Province>/<OUT>), plus a single-file day
+# from before the province folders were introduced (2026-11-28)
+day_files() { local f; for f in "$DATA/$OUT" "$DATA"/*/"$OUT"; do [ -f "$f" ] && printf '%s\n' "$f"; done; }
+row_count() { day_files | xargs -r wc -l | awk 'NF==2 && $2 != "total" {s += $1; n++} END {print (s > n ? s - n : 0)}'; }
+
+if [ "$TEST" = 0 ] && [ ! -f "$CKPT" ] && [ "$(row_count)" -gt 0 ]; then
+  status "already complete today ($(row_count) rows)"; exit 0
 fi
 
 killbrowsers() { pkill -9 -f 'cloakbrowser|chrome' 2>/dev/null; }   # dedicated box: anything left is ours
@@ -57,7 +62,7 @@ while :; do
   attempt=$((attempt + 1))
   ARGS=(--shard "$SHARD" --output "$OUT" "${EXTRA[@]}")
   # (a caller's own --output repeats the same value; argparse takes the last one)
-  [ -f "$CKPT" ] && [ -f "$CSV" ] && ARGS+=(--resume)
+  [ -f "$CKPT" ] && [ -n "$(day_files)" ] && ARGS+=(--resume)
   echo "=== attempt $attempt $(date '+%F %T')" >> "$RUN_LOG"
   ( cd "$CODE" && timeout --kill-after=2m "$ATTEMPT_TIMEOUT" "$PY" -u scraper.py "${ARGS[@]}" ) >> "$RUN_LOG" 2>&1
   rc=$?
@@ -70,15 +75,16 @@ while :; do
 done
 dur=$(( ($(date +%s) - start) / 60 ))
 
-rows=$(( $( [ -f "$CSV" ] && wc -l < "$CSV" || echo 1 ) - 1 ))
+rows=$(row_count)
 if [ "$TEST" = 1 ]; then status "TEST rc=$rc rows=$rows in ${dur} min (see $RUN_LOG)"; exit $rc; fi
 
 # row count against the sitemap-based count of this shard (shards.json), and share of rows with a missing field
-read -r expected empty < <("$PY" -I - "$CODE/shards.json" "$CSV" "$SHARD" <<'PY'
+mapfile -t FILES < <(day_files)
+read -r expected empty < <("$PY" -I - "$CODE/shards.json" "$SHARD" "${FILES[@]}" <<'PY'
 import csv, json, sys
-shards, path, name = sys.argv[1:4]
+shards, name, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
 exp = json.load(open(shards, encoding="utf-8"))["counts_2026_10_23"][name]
-rows = list(csv.DictReader(open(path, encoding="utf-8", newline=""))) if path else []
+rows = [r for p in paths for r in csv.DictReader(open(p, encoding="utf-8", newline=""))]
 bad = sum(1 for r in rows if not (r["price"] and r["Rooms"] and r["AreaM2"]))
 print(exp, f"{100 * bad / len(rows):.1f}" if rows else "100.0")
 PY
