@@ -125,7 +125,8 @@ python InflationItems/Codes/Marketplace/PttAvm/scraper.py --limit 3000
 | `--output` | tarihli yol | CSV yolu |
 | `--dry-run` | — | Planı yazdırır, istek atmaz |
 
-Sunucuda `bin/run_scraper.sh pttavm` ile günlük kuyrukta çalışır (`deploy/scraper-server/`).
+2026-11-30'dan beri günlük kuyrukta değil ve GitHub workflow'u kapalı (n11 tamamen taranamıyor);
+sunucuda elle `bin/run_scraper.sh pttavm` ile çalıştırılabilir (`deploy/scraper-server/`).
 
 ## Ölçülen çalıştırma (2026-11-27, geliştirici PC'si)
 

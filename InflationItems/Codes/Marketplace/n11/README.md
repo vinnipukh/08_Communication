@@ -160,7 +160,8 @@ python InflationItems/Codes/Marketplace/n11/scraper.py --limit 3000
 | `--output YOL` | tarihli yol | CSV yolu |
 | `--dry-run` | — | Planı yazdırır, istek atmaz |
 
-Sunucuda `bin/run_scraper.sh n11` ile günlük kuyrukta çalışır (`deploy/scraper-server/`).
+2026-11-30'dan beri günlük kuyrukta değil ve GitHub workflow'u kapalı (n11 tamamen taranamıyor);
+sunucuda elle `bin/run_scraper.sh n11` ile çalıştırılabilir (`deploy/scraper-server/`).
 
 ## Ölçülen çalıştırmalar (2026-11-28, geliştirici PC'si)
 
