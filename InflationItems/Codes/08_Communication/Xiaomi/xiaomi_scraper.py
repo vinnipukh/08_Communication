@@ -140,7 +140,9 @@ def main():
             if not price:
                 continue
             name = " ".join(c["name"].split())
-            item = TUIK_ITEMS.get(tag, tuik08.NOT_IN_BASKET) if tag else tuik08.classify(name)
+            item = TUIK_ITEMS.get(tag) if tag else None
+            if not item or item == tuik08.NOT_IN_BASKET:
+                item = tuik08.classify_any(name)
             rows.append(tuik08.with_category(name, float(price), item, **{"Product ID": pid, "Commodity ID": c["id"]}))
 
     if not rows:

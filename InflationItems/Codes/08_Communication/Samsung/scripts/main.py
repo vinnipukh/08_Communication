@@ -91,7 +91,9 @@ TUIK_ITEMS = {
 
 def _tuik_row(p: dict) -> dict:
     """Shared 08 columns first (product_name, price, category_number, sub_category_number)."""
-    item = TUIK_ITEMS.get(p["category"]) or tuik08.classify(p["product_name"], p["category"])
+    item = TUIK_ITEMS.get(p["category"])
+    if not item or item == tuik08.NOT_IN_BASKET:
+        item = tuik08.classify_any(p["product_name"], p["category"])
     rest = {k: v for k, v in p.items() if k not in ("product_name", "price")}
     return tuik08.with_category(p["product_name"], p["price"], item, **rest)
 

@@ -109,7 +109,7 @@ def to_row(p):
     if p.get("type") == "bundle" and not price:
         price, regular = html_amounts(p.get("price_html"))
     return tuik08.with_category(
-        name, price, tuik08.classify(name, path),
+        name, price, tuik08.classify_any(name, path),
         # deepest category is listed last by WooCommerce (e.g. Mac > MacBook Air)
         category=names[-1] if names else "",
         regular_price=regular,

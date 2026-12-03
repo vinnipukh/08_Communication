@@ -170,7 +170,9 @@ def main():
         else:
             continue  # priced id with neither a name nor a catalogue entry
         url = BASE + link.replace("/content/huawei-cbg-site", "").replace(".html", "/") if link else ""
-        item = TUIK_ITEMS.get(category) or tuik08.classify(name, category)
+        item = TUIK_ITEMS.get(category)
+        if not item or item == tuik08.NOT_IN_BASKET:
+            item = tuik08.classify_any(name, category)
         rows.append(tuik08.with_category(name, prices[pid], item, **{
             "Product ID": pid, "Category": category, "listed_on_site": listed, "Product URL": url}))
 

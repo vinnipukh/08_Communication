@@ -372,11 +372,12 @@ def _parse_card(card: Any, category: Category) -> dict[str, Any] | None:
     if subcategory in EXCLUDED_SUBCATEGORIES:
         return None
 
+    sub_code = tuik08.classify_any(product_name, f"{mid_category} {subcategory}")
     return {
         "product_name": product_name,
         "price": current_price,
-        "category_number": tuik08.CATEGORY_NUMBER,
-        "sub_category_number": tuik08.classify(product_name, f"{mid_category} {subcategory}"),
+        "category_number": tuik08.category_number(sub_code),
+        "sub_category_number": sub_code,
         "Product Original Cost": original_price if original_price is not None else current_price,
         "Currency": _normalise_text(str(gtm.get("currency", "TRY"))) or "TRY",
         "Product ID": product_id,

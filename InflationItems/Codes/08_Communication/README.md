@@ -37,7 +37,7 @@ bunlardan sonra gelir:
 | `0833001` | İnternet hizmet ücreti: `Telecom/internet.py` |
 | `0835001` | Bilgi ve iletişim ekipmanı bakım/onarım ücreti: `Telecom/repair.py` |
 | `0839201` | Dijital içerik platformu aboneliği: `Telecom/streaming.py` |
-| `0` | 08 sitesinde ama 08 sepetinde değil |
+| `0` | yalnızca `tuik08.classify` döndürür (n11 ve PTT AVM bununla sepet dışı ürünü eler); 08 mağaza scraper'ları artık `0` yazmaz |
 
 Kodlar ve sınıflandırma `tuik08.py` içinde. Samsung ve Huawei sitenin kendi kategorisinden birebir
 eşlenir; Xiaomi de sitenin yaprak kategorisinden (`Xiaomi/README.md`). Beymen, D&R, Pozitif, Vatan ve PTT AVM için `tuik08.classify(ürün adı, site kategorisi)`
@@ -45,6 +45,8 @@ anahtar kelime kurallarını kullanır. Kurallar 2026-10-18 verisinde örneklene
 ürün adına dayandığı için birkaç yüz üründe hata payı var. `python tuik08.py` kural sırasını kontrol eder.
 2026-10-18'de eski dosyalar da bu düzene çevrildi (çevrilmeden önceki hali: `export/datas_08_before_tuik_columns_2026-10-18.tar.gz`, gitignore'da).
 
+
+**2026-12-03:** Beymen, D&R, Vatan, Pozitif, Samsung, Huawei ve Xiaomi `tuik08.classify_any(ürün adı, site kategorisi)` kullanır: önce `classify`, `0` ise ek kurallar (`EXTRA`), hiçbiri uymazsa "other" kodu (`0819103`; 09 için `0921204`). `category_number` kodun ilk iki hanesinden gelir (`0531401` → `5`). Bu "other" kodları tahmindir, TÜİK eşlemesi değildir. `"lisanslı"` artık sepet dışı sayılmaz; `_norm` NFC normalize eder. Sahibinden, Teknoraks, Pazarama, Getir kodları bu repoda yok; PttAvm `Marketplace` altında `classify` ile `0` eler.
 ## Özet
 
 | Kalem | Scraper sayısı | Scraper'lar | Günlük ürün (yaklaşık) |
