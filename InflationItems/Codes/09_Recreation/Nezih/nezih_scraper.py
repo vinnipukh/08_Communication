@@ -209,7 +209,9 @@ def _build_page_url(category_url: str, page_number: int) -> str:
 def _parse_total_pages(html: str) -> int:
     soup = BeautifulSoup(html, "html.parser")
     page_numbers: list[int] = []
-    for link in soup.select("div.pagination a[href*='pg=']"):
+    # The old `div.pagination` wrapper is gone (Dec 2026); links carry
+    # data-qa="pagination-link"/"pagination-next" instead, so match any pg= link.
+    for link in soup.select("a[href*='pg=']"):
         href = link.get("href", "")
         query = dict(parse_qsl(urlsplit(href).query, keep_blank_values=True))
         raw_page = query.get("pg", "").strip()
