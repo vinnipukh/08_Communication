@@ -23,7 +23,10 @@ import csv
 import logging
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -57,6 +60,13 @@ FETCH_BACKOFF = 10        # seconds, multiplied by the attempt number
 MIN_HTML_CHARS = 5000     # real pages are ~100 KB; anything tiny is an error/empty page
 RUN_PASSES = 3            # whole-run retries when no price at all was scraped
 RUN_PASS_WAIT = 90        # seconds between passes
+
+# Since 2026-12-08 Akamai answers the content pages (not the homepage) with a JavaScript challenge
+# page (200, ~2.7 KB, "sec-if-cpt-container"); curl_cffi cannot run it. On the first challenge the
+# scraper switches to one headless Chrome (undetected_chromedriver) that loads the remaining pages.
+CHALLENGE_MARKER = "sec-if-cpt-container"
+BROWSER_WAIT = 45         # seconds a page may take to clear the challenge
+BROWSER_ATTEMPTS = 2      # per page (second one reloads)
 
 COMMON_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -106,6 +116,85 @@ def turkish_title(value: str) -> str:
     return " ".join(words)
 
 
+def chrome_major_version() -> Optional[int]:
+    """Installed Chrome's major version (uc otherwise downloads the newest driver -> SessionNotCreated)."""
+    if os.getenv("CHROME_VERSION_MAIN"):
+        return int(os.environ["CHROME_VERSION_MAIN"])
+    for binary in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        try:
+            out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=15).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        m = re.search(r"(\d+)\.\d+\.\d+", out)
+        if m:
+            return int(m.group(1))
+    for base in (os.getenv("PROGRAMFILES", ""), os.getenv("PROGRAMFILES(X86)", ""), os.getenv("LOCALAPPDATA", "")):
+        app = Path(base) / "Google" / "Chrome" / "Application"
+        if app.is_dir():
+            versions = [int(p.name.split(".")[0]) for p in app.iterdir() if re.match(r"\d+\.", p.name)]
+            if versions:
+                return max(versions)
+    return None
+
+
+class Browser:
+    """One lazily started headless Chrome, reused for every page; close() also deletes its profile."""
+
+    def __init__(self):
+        self.driver = None
+        self.profile_dir: Optional[str] = None
+
+    def _start(self) -> None:
+        import undetected_chromedriver as uc
+
+        logger.info("Starting headless Chrome (Akamai challenge on content pages)")
+        opts = uc.ChromeOptions()
+        for arg in ("--window-size=1366,900", "--no-sandbox", "--disable-dev-shm-usage", "--lang=tr-TR"):
+            opts.add_argument(arg)
+        self.profile_dir = tempfile.mkdtemp(prefix="milli_piyango_chrome_")
+        self.driver = uc.Chrome(options=opts, headless=True, version_main=chrome_major_version(),
+                                user_data_dir=self.profile_dir)
+        self.driver.set_page_load_timeout(60)
+        # the headless UA says "HeadlessChrome", which bot managers flag
+        ua = self.driver.execute_script("return navigator.userAgent").replace("HeadlessChrome", "Chrome")
+        self.driver.execute_cdp_cmd("Network.setUserAgentOverride", {"userAgent": ua})
+
+    def get(self, url: str) -> Optional[str]:
+        """Rendered HTML once the challenge has cleared, else None."""
+        for attempt in range(1, BROWSER_ATTEMPTS + 1):
+            try:
+                if self.driver is None:
+                    self._start()
+                logger.info("Chrome: loading %s (attempt %d/%d)", url, attempt, BROWSER_ATTEMPTS)
+                self.driver.get(url)
+                for _ in range(BROWSER_WAIT):
+                    html = self.driver.page_source
+                    if CHALLENGE_MARKER not in html and len(html) >= MIN_HTML_CHARS:
+                        return html
+                    time.sleep(1)
+                logger.warning("Chrome: %s still shows the challenge after %ds", url, BROWSER_WAIT)
+            except Exception as exc:
+                logger.warning("Chrome: could not load %s: %s", url, exc)
+                self.close()  # a broken driver is restarted on the next attempt
+        return None
+
+    def close(self) -> None:
+        if self.driver is not None:
+            try:
+                self.driver.quit()
+            except Exception:
+                pass
+            self.driver = None
+        if self.profile_dir:
+            # Chrome's child processes still write to the profile for a moment after quit()
+            for _ in range(10):
+                shutil.rmtree(self.profile_dir, ignore_errors=True)
+                if not os.path.exists(self.profile_dir):
+                    break
+                time.sleep(1)
+            self.profile_dir = None
+
+
 def parse_tl(raw: str) -> float:
     """'25' -> 25.0, '12,5' -> 12.5, '1.000' -> 1000.0 (dot = thousands separator when 3 digits follow)."""
     raw = raw.strip()
@@ -124,16 +213,31 @@ class MilliPiyangoScraper:
         self.items: Dict[str, float] = {}
         # product_name -> (product_id, product_url)
         self.meta: Dict[str, tuple] = {}
+        self.browser = Browser()
+        self.use_browser = False      # set on the first Akamai challenge page
+        self.pages: Dict[str, str] = {}  # url -> HTML (On Numara's page serves two products)
 
     def fetch_page(self, url: str, timeout: int = 30, attempts: int = FETCH_ATTEMPTS) -> Optional[str]:
-        """Fetch HTML with retries: non-200, short/empty bodies and network errors are retried
-        with a growing wait (the site sometimes answers 200 with an empty page)."""
+        """Fetch HTML; cached per URL. curl_cffi first, with retries for non-200, short/empty bodies and
+        network errors (the site sometimes answers 200 with an empty page). An Akamai challenge page
+        switches this and every later fetch to headless Chrome."""
+        if url not in self.pages:
+            html = self.browser.get(url) if self.use_browser else self._curl_fetch(url, timeout, attempts)
+            if html:
+                self.pages[url] = html
+        return self.pages.get(url)
+
+    def _curl_fetch(self, url: str, timeout: int, attempts: int) -> Optional[str]:
         for attempt in range(1, attempts + 1):
             try:
                 logger.info("Fetching %s (attempt %d/%d)...", url, attempt, attempts)
                 resp = self.session.get(url, timeout=timeout)
                 if resp.status_code == 200 and len(resp.text) >= MIN_HTML_CHARS:
                     return resp.text
+                if CHALLENGE_MARKER in (resp.text or ""):
+                    logger.warning("GET %s returned the Akamai challenge page; switching to headless Chrome", url)
+                    self.use_browser = True
+                    return self.browser.get(url)
                 logger.warning("GET %s returned status %d, %d chars", url, resp.status_code, len(resp.text or ""))
             except Exception as exc:
                 logger.warning("Could not fetch %s: %s", url, exc)
@@ -236,22 +340,10 @@ class MilliPiyangoScraper:
     def run(self) -> List[Dict[str, Any]]:
         """Execute full scraping process; repeat the whole run (with a wait) while nothing was scraped."""
         logger.info("Starting Milli Piyango scraping for date %s", self.target_date)
-
-        for run_pass in range(1, RUN_PASSES + 1):
-            for label, step in (
-                ("Sayısal", self.scrape_sayisal_games),
-                ("Milli Piyango ticket", self.scrape_milli_piyango_tickets),
-                ("Kazı Kazan", self.scrape_kazi_kazan),
-            ):
-                try:
-                    step()
-                except Exception as exc:
-                    logger.warning("Error during %s scraping: %s", label, exc)
-            if self.items:
-                break
-            if run_pass < RUN_PASSES:
-                logger.warning("Pass %d/%d scraped nothing; waiting %ds and trying again", run_pass, RUN_PASSES, RUN_PASS_WAIT)
-                time.sleep(RUN_PASS_WAIT)
+        try:
+            self._scrape_all()
+        finally:
+            self.browser.close()
 
         rows = []
         for name, price in sorted(self.items.items()):
@@ -267,6 +359,24 @@ class MilliPiyangoScraper:
 
         logger.info("Successfully assembled %d items for category %s (%s).", len(rows), CATEGORY_NUMBER, SUB_CATEGORY_NUMBER)
         return rows
+
+    def _scrape_all(self) -> None:
+        """All three steps; the whole pass is repeated (with a wait) while nothing was scraped."""
+        for run_pass in range(1, RUN_PASSES + 1):
+            for label, step in (
+                ("Sayısal", self.scrape_sayisal_games),
+                ("Milli Piyango ticket", self.scrape_milli_piyango_tickets),
+                ("Kazı Kazan", self.scrape_kazi_kazan),
+            ):
+                try:
+                    step()
+                except Exception as exc:
+                    logger.warning("Error during %s scraping: %s", label, exc)
+            if self.items:
+                break
+            if run_pass < RUN_PASSES:
+                logger.warning("Pass %d/%d scraped nothing; waiting %ds and trying again", run_pass, RUN_PASSES, RUN_PASS_WAIT)
+                time.sleep(RUN_PASS_WAIT)
 
 
 def save_csv(rows: List[Dict[str, Any]], output_path: Path) -> None:
