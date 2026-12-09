@@ -177,8 +177,12 @@ def iski_pdf_months(client: Client, pdf_url: str) -> list[tuple[str, list[tuple]
     for line in text.splitlines():
         key = next((k for k in ISKI_PDF_TIERS if line.startswith(k)), None)
         if key:
-            nums = [tr_number(n) for n in re.findall(r"\d+,\d{2}", line)]
-            columns[key] += [tuple(nums[i:i + 3]) for i in range(0, len(nums) - 2, 3)]
+            # the 3.12.2026 column has "99,5" for 99,50, so one decimal digit is allowed too
+            nums = [tr_number(n) for n in re.findall(r"\d+,\d{1,2}", line)]
+            triples = [tuple(nums[i:i + 3]) for i in range(0, len(nums) - 2, 3)]
+            if bad := [t for t in triples if abs(t[0] + t[1] - t[2]) > 0.015]:
+                raise RuntimeError(f"İSKİ PDF: {key} su + atık su != toplam in {bad}; line {line!r}")
+            columns[key] += triples
     if not dates or any(len(c) != len(dates) for c in columns.values()):
         raise RuntimeError(f"İSKİ PDF: {len(dates)} month dates but Konut columns "
                            f"{ {k: len(c) for k, c in columns.items()} }")
