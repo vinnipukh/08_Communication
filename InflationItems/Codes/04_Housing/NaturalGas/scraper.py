@@ -73,6 +73,9 @@ IZMIRGAZ_FEES = [f"{IZMIRGAZ}/pages/musteri_hizmetleri/abone_baglanti.php", f"{I
 # issuer of the *.izmirgaz.com.tr certificate (its AIA caIssuers URL); the server does not send it
 IZMIRGAZ_INTERMEDIATE = "http://crt.sectigo.com/SectigoPublicServerAuthenticationCADVR36.crt"
 BACKOFF = [2, 5, 10]  # seconds waited after each failed request, then give up
+# api.igdas.istanbul sometimes answers HTTP 403 for a while (2026-12-12 00:37, gone by 07:41): when İGDAŞ fails,
+# the other sources run first and İGDAŞ is tried again after each of these waits (seconds; the cron timeout is 15 min)
+IGDAS_LATE_RETRIES = [120, 300]
 SOURCES = ["igdas", "baskentgaz", "izmirgaz", "fees"]
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -392,7 +395,7 @@ def main():
 
     rows, failed, igdas_fees, baskent_fees = [], [], {}, {}
     steps = {"igdas": "İGDAŞ", "baskentgaz": "Başkentgaz", "izmirgaz": "İzmirgaz", "fees": "fees"}
-    izmir_client = None
+    izmir_client, fee_rows = None, []
     for src in [s for s in SOURCES if s in args.source]:
         try:
             if src == "igdas":
@@ -404,7 +407,7 @@ def main():
                 got = izmirgaz(izmir_client)
             else:
                 izmir_client = izmir_client or izmirgaz_client(args.delay)
-                got = izmirgaz_fees(izmir_client)
+                got = fee_rows = izmirgaz_fees(izmir_client)
                 baskent_fees = baskentgaz_fees(Client(args.delay))
                 cross_check_fees(got, igdas_fees, baskent_fees)
             log.info("%s: %d rows", steps[src], len(got))
@@ -412,6 +415,20 @@ def main():
         except Exception as exc:
             log.error("%s failed: %s", steps[src], exc)
             failed.append(steps[src])
+
+    for wait in IGDAS_LATE_RETRIES if "İGDAŞ" in failed else []:
+        log.info("İGDAŞ: trying again in %d s", wait)
+        time.sleep(wait)
+        try:
+            got, igdas_fees = igdas(Client(args.delay), today)
+        except Exception as exc:
+            log.error("İGDAŞ failed again: %s", exc)
+            continue
+        log.info("İGDAŞ: %d rows (late retry)", len(got))
+        rows += got
+        failed.remove("İGDAŞ")
+        cross_check_fees(fee_rows, igdas_fees, {})
+        break
 
     if not rows:
         log.error("every source failed; no CSV written")
