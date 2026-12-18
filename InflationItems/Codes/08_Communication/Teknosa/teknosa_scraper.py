@@ -1,0 +1,276 @@
+"""
+Teknosa (teknosa.com) scraper.
+
+teknosa.com runs SAP Commerce (Hybris). Every category page has a JSON twin:
+
+    GET /<slug>-c-<id>/results?s=%3Arelevance&page=N      (Accept: application/json)
+
+which answers ``{"results": [...20 products...], "pagination": {"numberOfPages": .., "totalNumberOfResults": ..}}``.
+Pages are 0-based and fixed at 20 products (a pageSize parameter is ignored). Without
+``s=%3Arelevance`` the ``page`` parameter is ignored and page 0 comes back every time.
+(checked 2026-12-18 in a browser; see docs/site-analysis/recreation/README.md.)
+
+Teknosa is also a marketplace: ``visiblePrice.shopName`` is the seller shown on the card
+(null = Teknosa itself) and ``availablePrices`` lists every seller's offer. ``price`` is the
+price shown on the card; ``teknosa_price`` is Teknosa's own offer when it has one, so the
+analysis can keep only Teknosa-sold rows if it wants.
+
+Top categories are huge (Telefon & Aksesuar ~93k, Bilgisayar & Tablet ~167k products, mostly
+marketplace accessories), so the scraper walks device-level subcategories (``CATEGORIES``)
+and stops each one after ``--max-pages`` pages (default 100 = 2000 products, relevance order).
+``--max-pages 0`` walks every page.
+
+The site sits behind Cloudflare (passive ``__cf_bm`` cookie); curl_cffi with a Chrome
+fingerprint passes it.
+
+Output: InflationItems/Datas/08_Communication/Teknosa/teknosa_YYYY-MM-DD.csv
+"""
+
+import argparse
+import csv
+import logging
+import os
+import random
+import sys
+import time
+from datetime import datetime
+
+from curl_cffi import requests
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+
+BASE_URL = "https://www.teknosa.com"
+REQUEST_TIMEOUT = 30
+RETRY_COUNT = 4
+BACKOFF = 4  # seconds, multiplied by the attempt number
+PAGE_DELAY = (0.8, 1.6)  # random sleep between requests
+DEFAULT_MAX_PAGES = 100
+
+# (slug-c-id, label). Device-level subcategories read from the "Alt Kategoriler" filter of
+# telefon-c-100, bilgisayar-tablet-c-116 and televizyon-ses-goruntu-sistemleri-c-101 (2026-12-18).
+CATEGORIES = [
+    ("cep-telefonu-c-100001", "Cep Telefonu"),
+    ("giyilebilir-teknoloji-c-100004", "Giyilebilir Teknoloji"),
+    ("kulaklik-c-100006", "Kulaklık"),
+    ("masaustu-telsiz-telefon-c-100005", "Masaüstü ve Telsiz Telefon"),
+    ("telefon-aksesuar-c-100002", "Telefon Aksesuarı"),
+    ("laptop-notebook-c-116004", "Laptop, Notebook"),
+    ("oyuncu-bilgisayari-c-116006", "Oyuncu Bilgisayarı"),
+    ("masaustu-bilgisayar-c-116011", "Masaüstü Bilgisayar"),
+    ("tablet-c-116012", "Tablet"),
+    ("e-kitap-okuyucu-c-116002", "E-Kitap Okuyucu"),
+    ("cevre-birimleri-c-116010", "Çevre Birimleri"),
+    ("yazici-tarayici-c-116008", "Yazıcı, Tarayıcı"),
+    ("veri-depolama-c-116013", "Veri Depolama"),
+    ("modem-ag-urunu-c-116005", "Modem ve Ağ Ürünü"),
+    ("bilgisayar-bilesenleri-c-116001", "Bilgisayar Bileşenleri"),
+    ("laptop-bilgisayar-aksesuari-c-116003", "Laptop ve Bilgisayar Aksesuarı"),
+    ("tablet-aksesuari-c-116007", "Tablet Aksesuarı"),
+    ("televizyon-c-101001", "Televizyon"),
+    ("monitor-tv-c-101015", "Monitör TV"),
+    ("hoparlor-c-101005", "Hoparlör"),
+    ("muzik-ses-sistemi-c-101006", "Müzik ve Ses Sistemi"),
+    ("projeksiyon-cihaz-aksesuarlari-c-101004", "Projeksiyon"),
+    ("media-player-akilli-tv-kutusu-c-101014", "Media Player, Akıllı TV Kutusu"),
+    ("uydu-alicilari-c-101016", "Uydu Alıcıları"),
+    ("tv-aksesuari-c-101002", "TV Aksesuarı"),
+    ("fotograf-makinesi-kamera-c-107", "Fotoğraf Makinesi ve Kamera"),
+]
+
+# Teknosa's own taxonomy for device-level categories (tuik08: "use the site's own taxonomy wherever a
+# scraper has one"). The name-based classifier keeps the last word when it says accessory, peripheral or
+# not-in-basket (a cable in "Televizyon", a mouse in "Oyuncu Bilgisayarı"); its device guesses lose to the
+# site ("Huawei MatePad ... Tablet" is a tablet, not a phone). Categories not listed here (accessories,
+# landline phones, cameras, e-readers) are classified by name only.
+SITE_CODES = {
+    "cep-telefonu-c-100001": tuik08.MOBILE_PHONE,
+    "giyilebilir-teknoloji-c-100004": tuik08.OTHER_DEVICES,
+    "kulaklik-c-100006": tuik08.AUDIO_VIDEO,
+    "laptop-notebook-c-116004": tuik08.COMPUTER,
+    "oyuncu-bilgisayari-c-116006": tuik08.COMPUTER,
+    "masaustu-bilgisayar-c-116011": tuik08.COMPUTER,
+    "tablet-c-116012": tuik08.COMPUTER,
+    "cevre-birimleri-c-116010": tuik08.PERIPHERALS,
+    "yazici-tarayici-c-116008": tuik08.PERIPHERALS,
+    "veri-depolama-c-116013": tuik08.PERIPHERALS,
+    "televizyon-c-101001": tuik08.TELEVISION,
+    "monitor-tv-c-101015": tuik08.TELEVISION,
+    "hoparlor-c-101005": tuik08.AUDIO_VIDEO,
+    "muzik-ses-sistemi-c-101006": tuik08.AUDIO_VIDEO,
+    "media-player-akilli-tv-kutusu-c-101014": tuik08.AUDIO_VIDEO,
+    "uydu-alicilari-c-101016": tuik08.AUDIO_VIDEO,
+}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+
+HEADERS = {
+    "Accept": "application/json, text/javascript, */*; q=0.01",
+    "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
+    "X-Requested-With": "XMLHttpRequest",
+}
+
+FIELDS = tuik08.COLUMNS + [
+    "category", "teknosa_category", "brand", "regular_price", "loyalty_price", "seller",
+    "teknosa_price", "seller_count", "in_stock", "is_refurbished", "is_used",
+    "product_code", "ean", "url",
+]
+
+# Klasör yolu (önceki scraper'larla aynı mantık)
+current_script_path = os.path.abspath(__file__)
+base_project_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_script_path))))
+data_dir = os.path.join(base_project_dir, "Datas", "08_Communication", "Teknosa")
+OUTPUT_FILE = os.path.join(data_dir, f"teknosa_{datetime.now().strftime('%Y-%m-%d')}.csv")
+
+log = logging.getLogger("teknosa")
+
+
+def fetch_page(session, slug, page):
+    """Returns the decoded JSON of one results page, or None after all retries fail."""
+    url = f"{BASE_URL}/{slug}/results"
+    for attempt in range(1, RETRY_COUNT + 1):
+        try:
+            r = session.get(url, params={"s": ":relevance", "page": page},
+                            headers={"Referer": f"{BASE_URL}/{slug}"}, timeout=REQUEST_TIMEOUT)
+            if r.status_code == 404:
+                log.warning("%s: 404, category slug may have changed", slug)
+                return None
+            r.raise_for_status()
+            data = r.json()
+            if not isinstance(data, dict) or "results" not in data:
+                raise ValueError("no 'results' key (HTML or challenge page?)")
+            return data
+        except Exception as e:  # curl_cffi errors, JSON errors
+            log.warning("%s page %d attempt %d/%d failed: %s", slug, page, attempt, RETRY_COUNT, e)
+            time.sleep(BACKOFF * attempt)
+    return None
+
+
+def num(value):
+    try:
+        return round(float(value), 2) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def dig(obj, *keys):
+    for k in keys:
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(k)
+    return obj
+
+
+def classify(name, hint, slug):
+    site = SITE_CODES.get(slug)
+    if site and tuik08.classify(name, hint) not in _NAME_WINS:
+        return site
+    return tuik08.classify_any(name, hint)
+
+
+def to_row(p, label, slug=""):
+    name = (p.get("name") or "").strip()
+    teknosa_category = p.get("categoryNameStructure") or ""
+    shown = num(dig(p, "visiblePrice", "priceValue"))
+    lowest = num(dig(p, "price", "value"))
+    price = shown if shown is not None else lowest
+    loyalty = num(dig(p, "loyaltyPrice", "priceValue"))
+    regular = num(dig(p, "loyaltyPrice", "generalPrice", "value"))
+    offers = p.get("availablePrices") or []
+    own = next((o for o in offers if isinstance(o, dict) and not o.get("shopId") and not o.get("shopName")), None)
+    teknosa_price = num(own.get("priceValue")) if own and not own.get("isOutOfStock") else None
+    stock_code = dig(p, "stock", "stockLevelStatus", "code") or ""
+    url = p.get("url") or ""
+    return tuik08.with_category(
+        name, price, classify(name, f"{teknosa_category} {label}", slug),
+        category=label,
+        teknosa_category=teknosa_category,
+        brand=p.get("brandCategoryName") or "",
+        regular_price=regular if regular is not None else price,
+        loyalty_price=loyalty,
+        seller=dig(p, "visiblePrice", "shopName") or "Teknosa",
+        teknosa_price=teknosa_price,
+        seller_count=len(offers),
+        in_stock=stock_code != "outOfStock" if stock_code else bool(p.get("inStockFlag")),
+        is_refurbished=bool(p.get("isRefurbishedProduct")),
+        is_used=bool(p.get("isUsedProduct")),
+        product_code=p.get("code") or "",
+        ean=p.get("ean") or "",
+        url=(BASE_URL + url) if url.startswith("/") else url,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Teknosa scraper")
+    parser.add_argument("--limit", type=int, default=0, help="Stop after roughly this many products (0 = no limit)")
+    parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES,
+                        help=f"Pages (20 products each) per category, 0 = all (default {DEFAULT_MAX_PAGES})")
+    parser.add_argument("--category", action="append", default=[],
+                        help="Only this slug, e.g. cep-telefonu-c-100001 (repeatable)")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
+
+    categories = [c for c in CATEGORIES if not args.category or c[0] in args.category]
+    categories += [(s, s) for s in args.category if s not in {c[0] for c in CATEGORIES}]
+
+    session = requests.Session(impersonate="chrome")
+    session.headers.update(HEADERS)
+    try:  # first visit picks up the Cloudflare cookie
+        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+    except Exception as e:
+        log.warning("home page failed: %s", e)
+
+    rows, seen, failed = [], set(), []
+    for slug, label in categories:
+        page, total_pages = 0, None
+        while True:
+            if args.max_pages and page >= args.max_pages:
+                break
+            if total_pages is not None and page >= total_pages:
+                break
+            data = fetch_page(session, slug, page)
+            if data is None:
+                failed.append(f"{slug} page {page}")
+                break
+            pag = data.get("pagination") or {}
+            if total_pages is None:
+                total_pages = int(pag.get("numberOfPages") or 0)
+                log.info("%s: %s products, %d pages", slug, pag.get("totalNumberOfResults"), total_pages)
+            products = data.get("results") or []
+            if not products:
+                break
+            added = 0
+            for p in products:
+                row = to_row(p, label, slug)
+                key = row["product_code"] or row["url"]
+                if key in seen or not row["product_name"] or row["price"] is None:
+                    continue
+                seen.add(key)
+                rows.append(row)
+                added += 1
+            log.info("%s page %d/%d: %d new (total %d)", slug, page + 1, total_pages, added, len(rows))
+            page += 1
+            if args.limit and len(rows) >= args.limit:
+                break
+            time.sleep(random.uniform(*PAGE_DELAY))
+        if args.limit and len(rows) >= args.limit:
+            log.info("--limit %d reached", args.limit)
+            break
+
+    if failed:
+        log.warning("failed requests: %s", ", ".join(failed))
+    if not rows:
+        log.error("No products collected.")
+        sys.exit(1)
+
+    os.makedirs(data_dir, exist_ok=True)
+    rows.sort(key=lambda r: (r["category"], r["product_name"]))
+    with open(OUTPUT_FILE, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    log.info("Saved %d products (%d in stock, %d sold by Teknosa) to %s", len(rows),
+             sum(r["in_stock"] for r in rows), sum(r["seller"] == "Teknosa" for r in rows), OUTPUT_FILE)
+
+
+if __name__ == "__main__":
+    main()
