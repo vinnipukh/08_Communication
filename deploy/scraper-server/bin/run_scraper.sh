@@ -50,6 +50,9 @@ case "$NAME" in
   # run the script by hand with --all-categories for the whole store. Cimri (Cloudflare challenge) and
   # Easycep (store empty) are not listed. Gürgençler/Teknobiyotik honour robots.txt Crawl-delay (10 s / 5 s).
   teknosa)        TIMEOUT=120m; CMD=("$PY" -u "$CODES/Teknosa/teknosa_scraper.py") ;;
+  # whole Teknosa catalogue (~370k products, ~22 h at 1 request/2 s) on its own server: stops itself after
+  # 23 h and keeps what it has; ~120 MB CSV, so that server sets GIT_PUSH=0 and HF_UPLOAD=1 (bin/hf_upload.sh)
+  teknosa_full)   TIMEOUT=1420m; CMD=("$PY" -u "$CODES/Teknosa/teknosa_scraper.py" --all-categories --max-minutes 1380) ;;
   reeder)         TIMEOUT=10m;  CMD=("$PY" -u "$CODES/Reeder/reeder_scraper.py") ;;
   appletr)        TIMEOUT=30m;  CMD=("$PY" -u "$CODES/AppleTR/appletr_scraper.py") ;;
   epey)           TIMEOUT=180m; CMD=("$PY" -u "$CODES/Epey/epey_scraper.py") ;;
@@ -71,7 +74,7 @@ case "$NAME" in
   gurgencler)     TIMEOUT=60m;  CMD=("$PY" -u "$CODES/Gurgencler/gurgencler_scraper.py") ;;
   gamegaraj)      TIMEOUT=20m;  CMD=("$PY" -u "$CODES/Gamegaraj/gamegaraj_scraper.py") ;;
   teknobiyotik)   TIMEOUT=45m;  CMD=("$PY" -u "$CODES/Teknobiyotik/teknobiyotik_scraper.py") ;;
-  *) echo "usage: $0 {samsung|huawei|xiaomi|pozitif|beymen|dr|vatan|pttavm|n11|telecom|internet|streaming|repair|naturalgas|iski|rec_small|rec_medium|rec_shops|rec_dr|teknosa|reeder|appletr|epey|itopya|incehesap|troy|arcelik|beko|casper|getmobil|ttemagaza|akakce|sinerji|gaminggentr|turkcellpasaj|vodafonemagaza|monster|vestel|gurgencler|gamegaraj|teknobiyotik}"; exit 2 ;;
+  *) echo "usage: $0 {samsung|huawei|xiaomi|pozitif|beymen|dr|vatan|pttavm|n11|telecom|internet|streaming|repair|naturalgas|iski|rec_small|rec_medium|rec_shops|rec_dr|teknosa|teknosa_full|reeder|appletr|epey|itopya|incehesap|troy|arcelik|beko|casper|getmobil|ttemagaza|akakce|sinerji|gaminggentr|turkcellpasaj|vodafonemagaza|monster|vestel|gurgencler|gamegaraj|teknobiyotik}"; exit 2 ;;
 esac
 
 cd "$ROOT" || exit 1
@@ -123,6 +126,14 @@ if [ "${GIT_PUSH:-0}" = 1 ]; then
     result="$result · $(tail -n 1 "$RUN_LOG")"
   else
     result="$result · PUSH FAILED (see $RUN_LOG)"
+  fi
+fi
+# Optional: upload the run's CSVs to the Hugging Face dataset (HF_UPLOAD=1 in .env, bin/hf_upload.sh)
+if [ "${HF_UPLOAD:-0}" = 1 ]; then
+  if timeout 30m "$ROOT/bin/hf_upload.sh" "$start" >> "$RUN_LOG" 2>&1; then
+    result="$result · $(tail -n 1 "$RUN_LOG")"
+  else
+    result="$result · HF UPLOAD FAILED (see $RUN_LOG)"
   fi
 fi
 status "$result"

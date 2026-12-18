@@ -221,6 +221,8 @@ def main():
                         help="Only this slug, e.g. cep-telefonu-c-100001 (repeatable)")
     parser.add_argument("--all-categories", action="store_true",
                         help="Whole catalogue (every category) through the empty site search")
+    parser.add_argument("--max-minutes", type=float, default=0,
+                        help="Stop after this many minutes and keep what was collected (0 = no limit)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
@@ -238,11 +240,24 @@ def main():
     except Exception as e:
         log.warning("home page failed: %s", e)
 
-    rows, seen, failed = [], set(), []
+    # Rows go straight to a .part file (the whole catalogue is ~370k rows, too many to hold in RAM
+    # on a 1 GB server); it is renamed to the dated CSV at the end, so a killed run leaves no CSV.
+    os.makedirs(data_dir, exist_ok=True)
+    part = OUTPUT_FILE + ".part"
+    out = open(part, "w", newline="", encoding="utf-8-sig")
+    writer = csv.DictWriter(out, fieldnames=FIELDS)
+    writer.writeheader()
+    deadline = time.time() + args.max_minutes * 60 if args.max_minutes else None
+    count, in_stock, own = 0, 0, 0
+    seen, failed, stopped = set(), [], False
     for slug, label in categories:
         page, total_pages = 0, None
         while True:
             if args.max_pages and page >= args.max_pages:
+                break
+            if deadline and time.time() > deadline:
+                log.warning("--max-minutes %g reached at %s page %d, keeping %d products", args.max_minutes, slug, page, count)
+                stopped = True
                 break
             if total_pages is not None and page >= total_pages:
                 break
@@ -264,31 +279,32 @@ def main():
                 if key in seen or not row["product_name"] or row["price"] is None:
                     continue
                 seen.add(key)
-                rows.append(row)
+                writer.writerow(row)
+                count += 1
+                in_stock += bool(row["in_stock"])
+                own += row["seller"] == "Teknosa"
                 added += 1
-            log.info("%s page %d/%d: %d new (total %d)", slug, page + 1, total_pages, added, len(rows))
+            log.info("%s page %d/%d: %d new (total %d)", slug, page + 1, total_pages, added, count)
             page += 1
-            if args.limit and len(rows) >= args.limit:
+            if args.limit and count >= args.limit:
                 break
             time.sleep(random.uniform(*PAGE_DELAY))
-        if args.limit and len(rows) >= args.limit:
+        if args.limit and count >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
+        if stopped:
+            break
+    out.close()
 
     if failed:
         log.warning("failed requests: %s", ", ".join(failed))
-    if not rows:
+    if not count:
+        os.remove(part)
         log.error("No products collected.")
         sys.exit(1)
 
-    os.makedirs(data_dir, exist_ok=True)
-    rows.sort(key=lambda r: (r["category"], r["product_name"]))
-    with open(OUTPUT_FILE, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDS)
-        writer.writeheader()
-        writer.writerows(rows)
-    log.info("Saved %d products (%d in stock, %d sold by Teknosa) to %s", len(rows),
-             sum(r["in_stock"] for r in rows), sum(r["seller"] == "Teknosa" for r in rows), OUTPUT_FILE)
+    os.replace(part, OUTPUT_FILE)
+    log.info("Saved %d products (%d in stock, %d sold by Teknosa) to %s", count, in_stock, own, OUTPUT_FILE)
 
 
 if __name__ == "__main__":

@@ -59,3 +59,15 @@ process with its own time limit and a failing one does not stop the next (the jo
 the run log lists the failed scrapers). Worst case (every job hits its timeout: 45 / 120 / 240 / 240 min) the last job
 ends at 23:47. The Telegram summary is `daily_report.sh recreation` at 23:55. Paribu Cineverse is not scheduled
 (its robots.txt disallows the ticket-price page).
+
+## Tech-retail servers (2026-12-18)
+
+| Where | When (Istanbul) | Jobs (`run_scraper.sh` names) | Output |
+|---|---|---|---|
+| Main cron server, end of `DEFAULT_QUEUE` in `bin/run_queue.sh` (queue usually ends ~06:30) | after the recreation jobs, ~1.5 h | `arcelik beko gurgencler vodafonemagaza appletr vestel turkcellpasaj monster casper ttemagaza itopya` | `InflationItems/Datas/08_Communication/<Store>/*.csv` (pushed to `main`) |
+| Separate no-root server (systemd user timer, `deploy/scraper-server/setup_user.sh`) | 01:00, up to 23 h | `teknosa_full` (whole catalogue, ~370k products) | Hugging Face dataset `InflationResearchStudy/InflationResearchStudy`, same path (`Teknosa/teknosa_YYYY-MM-DD.csv`); not pushed to GitHub (~120 MB) |
+
+Not scheduled: Gaming.gen.tr (its API answers server IPs with a "Checking your browser" challenge; works from a home IP),
+Akakçe and Epey (too large for daily runs), Cimri (Cloudflare challenge), and the sites the study dropped
+(Reeder, Getmobil, Sinerji, Troy, İncehesap, Teknobiyotik, Gamegaraj). Reeder, Sinerji and İncehesap also refuse the
+student servers' IPs (429/403). Status and sizes: `docs/site-analysis/tech-retail/README.md`.

@@ -263,3 +263,20 @@ işte tekrar denenir. Push sonucu ayrı satıra değil, çalıştırma sonucunun
 Kimlik doğrulama: repo'ya yazma yetkili deploy key (`~/.ssh/github_08comm`, `~/.ssh/config`'te
 `Host github-08comm`), remote `git@github-08comm:vinnipukh/08_Communication.git`. Test:
 `ssh -T github-08comm`.
+
+## Teknoloji perakende sunucuları (2026-12-18)
+
+- **Ana sunucu:** `bin/run_queue.sh` `DEFAULT_QUEUE`'nun sonunda 11 teknoloji perakende işi (rec işlerinden sonra,
+  ~1,5 saat): `arcelik beko gurgencler vodafonemagaza appletr vestel turkcellpasaj monster casper ttemagaza itopya`.
+  Hepsi curl_cffi, tarayıcı yok. Gürgençler robots.txt'teki 10 sn crawl-delay'e uyar (~30 dk).
+- **Teknosa tam katalog:** root'suz ayrı bir sunucuda (`crontab` komutu ve `sudo` yok). Kurulum:
+  `bash deploy/scraper-server/setup_user.sh 01:00 teknosa_full` (repo `~/tech-scrapers`, uv ile Python 3.11 venv,
+  `loginctl enable-linger` + systemd *user* timer). Ayrıca venv'e `huggingface_hub` gerekir:
+  `~/.local/bin/uv pip install --python venv/bin/python huggingface_hub`.
+  `.env`: `GIT_PUSH=0` (120 MB'lık CSV GitHub'a gitmesin), `HF_UPLOAD=1`, `HF_TOKEN=<yazma token'ı>`,
+  `LOCK=<repo-root>/.scraper.lock` (ortak sunucuda `/tmp` kilidi başka kullanıcınınki olabilir).
+  `run_scraper.sh` iş bitince `bin/hf_upload.sh` ile o çalıştırmada yazılan CSV'leri Hugging Face dataset'ine
+  aynı yola yükler; sonuç `log.txt`'de `· hf: …` olarak görünür.
+- **Push'lu root'suz sunucu** gerekirse: `.env`'de `GIT_PUSH=1` ve `GIT_SSH_KEY=<repo-root>/.deploy_key`
+  (`~/.ssh/config` girişi gerekmez), repoda `git config user.name/user.email` ayarlı olmalı; yoksa
+  `push_data.sh` commit oluşturamaz ve artık push'a hiç girmeden hata verir.

@@ -61,6 +61,12 @@ python InflationItems/Codes/08_Communication/Teknosa/teknosa_scraper.py --all-ca
 Tam çalışma 26 kategori × en fazla 100 sayfa, istek başına ~1 sn bekleme ile yaklaşık 30-45 dakika sürer.
 Tüm site 18.496 istek × (~3 sn cevap + ~1,2 sn bekleme) ≈ 21-22 saat (tek IP, tek bağlantı).
 
+Günlük tam katalog (2026-12-18'den beri) kendi sunucusunda `run_scraper.sh teknosa_full` ile çalışır:
+`--all-categories --max-minutes 1380`. Satırlar doğrudan `<csv>.part` dosyasına yazılır (370 bin satır 1 GB RAM'e
+sığmaz), bitince tarihli CSV'ye çevrilir; 23 saat dolarsa o ana kadar toplananı saklayıp durur. ~120 MB'lık CSV
+GitHub'a gitmez, Hugging Face dataset'ine yüklenir (`deploy/scraper-server/bin/hf_upload.sh`, aynı yol:
+`InflationItems/Datas/08_Communication/Teknosa/teknosa_YYYY-MM-DD.csv`).
+
 Canlı deneme 2026-12-18: `--limit 100` 100 satır (Cep Telefonu), `--all-categories --limit 100` 100 satır
 (10 üst kategori); 403/429/challenge görülmedi.
 
