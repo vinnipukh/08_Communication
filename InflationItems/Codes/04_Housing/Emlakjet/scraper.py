@@ -29,6 +29,7 @@ import logging
 import math
 import random
 import re
+import sys
 import threading
 import time
 from collections import deque
@@ -38,6 +39,9 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 from curl_cffi import requests
+
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if p.name == "Codes")))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE = "https://www.emlakjet.com"
 ROOT_URL = f"{BASE}/kiralik-konut"
@@ -81,8 +85,10 @@ class Client:
             log.warning("homepage warm-up failed: %s", exc)
 
     def get(self, url: str) -> BeautifulSoup:
-        for attempt in range(1, len(BACKOFF) + 2):
-            wait = self.delay * random.uniform(0.8, 1.4) - (time.monotonic() - self._last)
+        attempt = 0
+        while attempt < len(BACKOFF) + 1:
+            attempt += 1
+            wait = self.delay * random.uniform(0.8, 1.4) * (1 + blockwait.level()) - (time.monotonic() - self._last)
             if wait > 0:
                 time.sleep(wait)
             try:
@@ -91,8 +97,14 @@ class Client:
                 log.warning("%s attempt %d: %s", url, attempt, exc)
                 resp = None
             self._last = time.monotonic()
+            if resp is not None:
+                resp.encoding = "utf-8"  # before blocked(): curl_cffi caches .text on first read
+            if resp is not None and blockwait.blocked(resp):
+                if blockwait.wait(f"{url}: HTTP {resp.status_code}", resp.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
             if resp is not None and resp.status_code == 200:
-                resp.encoding = "utf-8"
+                blockwait.ok()
                 return BeautifulSoup(resp.text, "lxml")
             status = resp.status_code if resp is not None else "error"
             log.warning("%s attempt %d: HTTP %s", url, attempt, status)
@@ -338,7 +350,7 @@ def main():
         log.error("stopped: %s (re-run with --resume)", exc)
     finally:
         crawler.finish(completed)
-    log.info("wrote %d rows to %s", len(crawler.seen), crawler.csv_path)
+    log.info("wrote %d rows to %s; %s", len(crawler.seen), crawler.csv_path, blockwait.summary())
     raise SystemExit(0 if completed else 1)
 
 

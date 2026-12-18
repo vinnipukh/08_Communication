@@ -26,7 +26,6 @@ import csv
 import logging
 import math
 import os
-import random
 import re
 import sys
 import time
@@ -38,6 +37,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.troyestore.com"
 REQUEST_TIMEOUT = 45
@@ -102,15 +103,21 @@ _BUTTON_TEXTS = {"satın al", "gelince haber ver", "sepete ekle", "incele"}
 def fetch_page(session, slug, page):
     """Returns the HTML of ``/<slug>?p=N`` or None after all retries fail."""
     url = f"{BASE_URL}/{slug}"
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, params={"p": page} if page > 1 else None, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r) and blockwait.wait(f"{slug} p {page}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                attempt -= 1  # a block does not use up an error retry
+                continue
             if r.status_code == 404:
                 log.warning("%s: 404, category slug may have changed", slug)
                 return None
             r.raise_for_status()
             if "üründen" not in r.text and " TL" not in r.text:
                 raise ValueError("no product list in the page (challenge page?)")
+            blockwait.ok()
             return r.text
         except Exception as e:  # curl_cffi errors, challenge pages
             log.warning("%s p %d attempt %d/%d failed: %s", slug, page, attempt, RETRY_COUNT, e)
@@ -221,13 +228,19 @@ def main():
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
     try:  # home page first, like a visitor
-        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+        while True:
+            hr = session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+            if not (blockwait.blocked(hr) and blockwait.wait(f"home page: HTTP {hr.status_code}", hr.headers.get("Retry-After"))):
+                break
     except Exception as e:
         log.warning("home page failed: %s", e)
     if args.all_categories:
         # The site's own category sitemap lists every category (and sub-category) page. Main categories
         # come first so products keep their main label; sub-categories only add what is missing.
-        r = session.get(BASE_URL + "/sitemap-category.xml", timeout=REQUEST_TIMEOUT)
+        while True:  # only a block (403/429/503, challenge) repeats this request, after a wait
+            r = session.get(BASE_URL + "/sitemap-category.xml", timeout=REQUEST_TIMEOUT)
+            if not (blockwait.blocked(r) and blockwait.wait(f"category sitemap: HTTP {r.status_code}", r.headers.get("Retry-After"))):
+                break
         slugs = re.findall(r"<loc>https://www\.troyestore\.com/([^<]+)</loc>", r.text)
         known = dict(CATEGORIES)
         categories = list(CATEGORIES) + [(s, s) for s in dict.fromkeys(slugs) if s not in known]
@@ -263,11 +276,11 @@ def main():
             if not added:
                 break
             page += 1
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
         if args.limit and len(rows) >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
 
     if failed:
         log.warning("failed requests: %s", ", ".join(failed))
@@ -281,7 +294,8 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products (%d in stock) to %s", len(rows), sum(r["in_stock"] for r in rows), OUTPUT_FILE)
+    log.info("Saved %d products (%d in stock) to %s; %s", len(rows), sum(r["in_stock"] for r in rows), OUTPUT_FILE,
+             blockwait.summary())
 
 
 if __name__ == "__main__":

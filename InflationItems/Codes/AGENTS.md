@@ -28,6 +28,9 @@ The Svelte frontend, Falcon API and SQLite serving database are not part of this
 - Never commit cookies, secrets, browser profiles, challenge tokens or transient checkpoints.
 - Prefer preserving the last valid snapshot over writing empty rows after a failed refresh.
 - Use bounded live runs before scheduled/full runs.
+- On a block (HTTP 403 / 429 / 503 or a bot-check page) wait with `blockwait.py` (`InflationItems/Codes/blockwait.py`,
+  see its docstring and `docs/TECH-STACK-SEARCH.md` §3.21) instead of failing fast or retrying within seconds;
+  never rotate IPs, proxies or fingerprints to get past one.
 
 ## 08_Communication (cron server)
 

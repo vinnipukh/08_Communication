@@ -31,7 +31,6 @@ import json
 import logging
 import math
 import os
-import random
 import re
 import sys
 import time
@@ -41,6 +40,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://getmobil.com"
 REQUEST_TIMEOUT = 30
@@ -90,9 +91,14 @@ TOTAL_RE = re.compile(r'totalCount\\?"\s*:\s*(\d+)')
 def fetch_page(session, path, page):
     """Returns the HTML of ``<path>?pageNumber=N`` or None after all retries fail."""
     url = BASE_URL + path
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, params={"pageNumber": page} if page > 1 else None, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r) and blockwait.wait(f"{path} page {page}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                attempt -= 1  # a block does not use up an error retry
+                continue
             if r.status_code == 404:
                 log.warning("%s: 404, category path may have changed", path)
                 return None
@@ -100,6 +106,7 @@ def fetch_page(session, path, page):
                 log.error("429 Too Many Requests, stopping")
                 sys.exit(2)
             r.raise_for_status()
+            blockwait.ok()
             return r.text
         except Exception as e:  # curl_cffi errors, 5xx
             log.warning("%s page %d attempt %d/%d failed: %s", path, page, attempt, RETRY_COUNT, e)
@@ -174,10 +181,13 @@ def main():
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
     try:
-        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)  # home page first
+        while True:
+            hr = session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+            if not (blockwait.blocked(hr) and blockwait.wait(f"home page: HTTP {hr.status_code}", hr.headers.get("Retry-After"))):
+                break
     except Exception as e:
         log.warning("home page: %s", e)
-    time.sleep(random.uniform(*PAGE_DELAY))
+    blockwait.pause(*PAGE_DELAY)
 
     rows, seen, failed, no_price, totals = [], set(), [], 0, {}
     for path, label in categories:
@@ -212,11 +222,11 @@ def main():
             if args.limit and len(rows) >= args.limit:
                 break
             page += 1
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
         if args.limit and len(rows) >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
 
     log.info("site counters: %s", ", ".join(f"{k}={v}" for k, v in totals.items()))
     if failed:
@@ -233,7 +243,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d rows to %s", len(rows), OUTPUT_FILE)
+    log.info("Saved %d rows to %s; %s", len(rows), OUTPUT_FILE, blockwait.summary())
 
 
 if __name__ == "__main__":

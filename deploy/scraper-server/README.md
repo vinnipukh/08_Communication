@@ -280,3 +280,12 @@ Kimlik doğrulama: repo'ya yazma yetkili deploy key (`~/.ssh/github_08comm`, `~/
 - **Push'lu root'suz sunucu** gerekirse: `.env`'de `GIT_PUSH=1` ve `GIT_SSH_KEY=<repo-root>/.deploy_key`
   (`~/.ssh/config` girişi gerekmez), repoda `git config user.name/user.email` ayarlı olmalı; yoksa
   `push_data.sh` commit oluşturamaz ve artık push'a hiç girmeden hata verir.
+
+## Bloklarda kademeli bekleme (2026-12-19)
+
+Tüm scraper'lar (Hepsiemlak, PTT AVM ve n11 hariç) HTTP 403 / 429 / 503 veya bir bot doğrulama sayfası
+gelince `InflationItems/Codes/blockwait.py` ile bekler: 30 sn, 1, 2, 5, 10, 15 dk … ve aynı isteği tekrarlar;
+sonra istekler arası beklemeyi uzatır. İşlem başına toplam bekleme bütçesi `.env`'de
+`BLOCK_WAIT_BUDGET_MIN` (varsayılan 45 dk); bitince istek eskisi gibi başarısız olur. Tam katalog Teknosa
+sunucusunda `BLOCK_WAIT_BUDGET_MIN=600`. Sparse checkout cone modunda değilse
+`git sparse-checkout add /InflationItems/Codes/blockwait.py` gerekir. Ayrıntı: `docs/TECH-STACK-SEARCH.md` §3.21.

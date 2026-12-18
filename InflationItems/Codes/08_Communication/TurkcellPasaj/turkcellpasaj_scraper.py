@@ -30,7 +30,6 @@ import csv
 import json
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -40,6 +39,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.turkcell.com.tr"
 REQUEST_TIMEOUT = 30
@@ -85,9 +86,14 @@ _KEY = '"initialInfiniteProductsData":'
 
 def get(session, url, referer=None):
     """GET with retries; returns the response text or None."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, headers={"Referer": referer or BASE_URL + "/pasaj"}, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r) and blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                attempt -= 1  # a block does not use up an error retry
+                continue
             if r.status_code == 404:
                 log.warning("404: %s", url)
                 return None
@@ -95,6 +101,7 @@ def get(session, url, referer=None):
                 log.error("429 Too Many Requests at %s, stopping", url)
                 sys.exit(2)
             r.raise_for_status()
+            blockwait.ok()
             return r.text
         except Exception as e:  # curl_cffi errors
             log.warning("%s attempt %d/%d failed: %s", url, attempt, RETRY_COUNT, e)
@@ -245,7 +252,7 @@ def main():
                 break
             if total_pages is not None and page > total_pages:
                 break
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
             url = f"{BASE_URL}/pasaj/c/{slug}" + (f"?page={page}" if page > 1 else "")
             html = get(session, url)
             data = parse_listing(html) if html else None
@@ -270,7 +277,7 @@ def main():
                     if args.no_details:
                         skipped += 1
                         continue
-                    time.sleep(random.uniform(*PAGE_DELAY))
+                    blockwait.pause(*PAGE_DELAY)
                     cash, monthly, months = product_page_prices(session, row["url"], url)
                     monthly = monthly or row["installment_monthly"]
                     row.update(installment_monthly=monthly, installment_months=months)
@@ -305,8 +312,8 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products (%d in stock) to %s", len(rows),
-             sum(r["in_stock"] is True for r in rows), OUTPUT_FILE)
+    log.info("Saved %d products (%d in stock) to %s; %s", len(rows),
+             sum(r["in_stock"] is True for r in rows), OUTPUT_FILE, blockwait.summary())
 
 
 if __name__ == "__main__":

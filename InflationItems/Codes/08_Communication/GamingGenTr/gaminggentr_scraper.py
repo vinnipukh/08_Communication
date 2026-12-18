@@ -29,7 +29,6 @@ import csv
 import html
 import logging
 import os
-import random
 import sys
 import time
 from datetime import datetime
@@ -38,6 +37,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.gaming.gen.tr"
 API_URL = BASE_URL + "/wp-json/wc/store/v1"
@@ -84,9 +85,14 @@ log = logging.getLogger("gaminggentr")
 
 def get_json(session, path, params):
     """Returns (decoded JSON, headers) or (None, None) after all retries fail."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(API_URL + path, params=params, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r) and blockwait.wait(f"{path}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                attempt -= 1  # a block does not use up an error retry
+                continue
             if r.status_code == 429:
                 log.error("429 Too Many Requests, stopping")
                 sys.exit(2)
@@ -94,6 +100,7 @@ def get_json(session, path, params):
             data = r.json()
             if not isinstance(data, list):
                 raise ValueError("not a JSON list (challenge page?)")
+            blockwait.ok()
             return data, r.headers
         except SystemExit:
             raise
@@ -153,7 +160,7 @@ def resolve_categories(session, wanted):
         if page >= int((headers or {}).get("x-wp-totalpages") or 1):
             break
         page += 1
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
     ids = []
     for w in wanted:
         hit = [c for c in cats if str(c.get("id")) == w or c.get("slug") == w or html.unescape(c.get("name") or "") == w]
@@ -180,7 +187,10 @@ def main():
     # The HTML home page only returns the browser challenge (403), so the "home page first" visit
     # goes to the API index instead.
     try:
-        session.get(BASE_URL + "/wp-json/", timeout=REQUEST_TIMEOUT)
+        while True:
+            hr = session.get(BASE_URL + "/wp-json/", timeout=REQUEST_TIMEOUT)
+            if not (blockwait.blocked(hr) and blockwait.wait(f"API index: HTTP {hr.status_code}", hr.headers.get("Retry-After"))):
+                break
     except Exception as e:
         log.warning("API index failed: %s", e)
 
@@ -196,7 +206,7 @@ def main():
             params = {"per_page": PER_PAGE, "page": page}
             if cat_id:
                 params["category"] = cat_id
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
             data, headers = get_json(session, "/products", params)
             if data is None:
                 failed.append(f"{cat_name or 'all'} page {page}")
@@ -239,7 +249,8 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products (%d in stock) to %s", len(rows), sum(r["in_stock"] for r in rows), OUTPUT_FILE)
+    log.info("Saved %d products (%d in stock) to %s; %s", len(rows), sum(r["in_stock"] for r in rows), OUTPUT_FILE,
+             blockwait.summary())
 
 
 if __name__ == "__main__":

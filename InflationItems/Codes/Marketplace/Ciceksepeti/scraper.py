@@ -28,7 +28,6 @@ Output: InflationItems/Datas/Marketplace/Ciceksepeti/ciceksepeti_YYYY-MM-DD.csv
 import argparse
 import csv
 import logging
-import random
 import re
 import sys
 import time
@@ -40,6 +39,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "08_Communication"))
 import tuik08  # noqa: E402  (InflationItems/Codes/08_Communication/tuik08.py)
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if p.name == "Codes")))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.ciceksepeti.com"
 REQUEST_TIMEOUT = 30
@@ -101,13 +102,21 @@ _BASKET_RX = re.compile(_AMOUNT + r"\s*TL\s*Sepet", re.I)
 def fetch_page(session, slug, page):
     """Returns the HTML of ``/d/<slug>?page=N`` or None after all retries fail."""
     url = f"{BASE_URL}/d/{slug}"
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, params={"page": page} if page > 1 else None, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r):
+                if blockwait.wait(f"{slug} page {page}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
+                return None
             if r.status_code == 404:
                 log.warning("%s: 404, category slug may have changed", slug)
                 return None
             r.raise_for_status()
+            blockwait.ok()
             return r.text
         except Exception as e:  # curl_cffi errors, 5xx
             log.warning("%s page %d attempt %d/%d failed: %s", slug, page, attempt, RETRY_COUNT, e)
@@ -229,11 +238,11 @@ def main():
             if args.limit and len(rows) >= args.limit:
                 break
             page += 1
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
         if args.limit and len(rows) >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
 
     if failed:
         log.warning("failed requests: %s", ", ".join(failed))
@@ -250,8 +259,8 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products (%d with a cart price) to %s", len(rows),
-             sum(r["basket_price"] is not None for r in rows), output)
+    log.info("Saved %d products (%d with a cart price) to %s; %s", len(rows),
+             sum(r["basket_price"] is not None for r in rows), output, blockwait.summary())
 
 
 if __name__ == "__main__":

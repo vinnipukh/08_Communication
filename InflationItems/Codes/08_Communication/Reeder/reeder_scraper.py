@@ -21,7 +21,6 @@ import argparse
 import csv
 import logging
 import os
-import random
 import sys
 import time
 from datetime import datetime
@@ -30,6 +29,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://reeder.com.tr"
 PAGE_SIZE = 250  # Shopify's maximum for products.json
@@ -79,19 +80,25 @@ log = logging.getLogger("reeder")
 def fetch_page(session, page):
     """Returns the product list of one page, or None after all retries fail."""
     url = f"{BASE_URL}/products.json"
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, params={"limit": PAGE_SIZE, "page": page},
                             headers={"Referer": BASE_URL + "/"}, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r) and blockwait.wait(f"products.json page {page}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                attempt -= 1  # a block does not use up an error retry
+                continue
             if r.status_code == 429:
                 # Shopify answered 429 to products.json without a prior home-page visit (2026-12-18);
-                # do not retry into a rate limit.
+                # still rate limited after the block waits above: stop.
                 log.error("page %d: HTTP 429 (rate limited), stopping", page)
                 return None
             r.raise_for_status()
             data = r.json()
             if not isinstance(data, dict) or "products" not in data:
                 raise ValueError("no 'products' key (HTML or challenge page?)")
+            blockwait.ok()
             return data["products"] or []
         except Exception as e:  # curl_cffi errors, JSON errors
             log.warning("page %d attempt %d/%d failed: %s", page, attempt, RETRY_COUNT, e)
@@ -158,9 +165,12 @@ def main():
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
     try:  # home page first (products.json alone got HTTP 429 on 2026-12-18)
-        session.get(BASE_URL + "/", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
-                    timeout=REQUEST_TIMEOUT)
-        time.sleep(random.uniform(*PAGE_DELAY))
+        while True:
+            hr = session.get(BASE_URL + "/", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+                             timeout=REQUEST_TIMEOUT)
+            if not (blockwait.blocked(hr) and blockwait.wait(f"home page: HTTP {hr.status_code}", hr.headers.get("Retry-After"))):
+                break
+        blockwait.pause(*PAGE_DELAY)
     except Exception as e:
         log.warning("home page failed: %s", e)
 
@@ -192,7 +202,7 @@ def main():
         if len(products) < PAGE_SIZE:
             break
         page += 1
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
 
     if failed:
         log.warning("page %d failed after %d attempts", page, RETRY_COUNT)
@@ -208,7 +218,8 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d rows (%d in stock) to %s", len(rows), sum(r["in_stock"] for r in rows), OUTPUT_FILE)
+    log.info("Saved %d rows (%d in stock) to %s; %s", len(rows), sum(r["in_stock"] for r in rows), OUTPUT_FILE,
+             blockwait.summary())
 
 
 if __name__ == "__main__":

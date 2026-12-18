@@ -32,7 +32,6 @@ import json
 import logging
 import math
 import os
-import random
 import re
 import sys
 import time
@@ -42,6 +41,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.gurgencler.com.tr"
 REQUEST_TIMEOUT = 30
@@ -99,23 +100,27 @@ REQUEST_TIMES = []
 
 
 def get(session, url, params=None):
-    """GET with retries; returns the text or None. Stops the run on 429 or a challenge page."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    """GET with retries; returns the text or None. On 403/429 or a challenge page it waits with growing
+    pauses (blockwait) and stops the run once the block-wait budget is used up."""
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             t = time.time()
             r = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
             REQUEST_TIMES.append(time.time() - t)
-            if r.status_code == 429:
-                log.error("429 Too Many Requests at %s, stopping", url)
-                sys.exit(2)
             text = r.content.decode("utf-8", "replace")
-            if r.status_code == 403 or "challenge-platform" in text or "cf-turnstile" in text:
+            if blockwait.blocked(r) or "challenge-platform" in text or "cf-turnstile" in text:
+                if blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
                 log.error("HTTP %s / bot challenge at %s, stopping (do not bypass)", r.status_code, url)
                 sys.exit(2)
             if r.status_code == 404:
                 log.warning("%s: 404", url)
                 return None
             r.raise_for_status()
+            blockwait.ok()
             return text
         except SystemExit:
             raise
@@ -217,7 +222,7 @@ def main():
                 break
             if total_pages is not None and page > total_pages:
                 break
-            time.sleep(args.delay if args.delay else random.uniform(*PAGE_DELAY))
+            blockwait.pause(args.delay) if args.delay else blockwait.pause(*PAGE_DELAY)
             text = get(session, f"{BASE_URL}/{slug}", params={"page": page} if page > 1 else None)
             if text is None:
                 failed.append(f"{slug} page {page}")
@@ -265,7 +270,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products to %s", len(rows), OUTPUT_FILE)
+    log.info("Saved %d products to %s; %s", len(rows), OUTPUT_FILE, blockwait.summary())
 
 
 if __name__ == "__main__":

@@ -28,7 +28,6 @@ import csv
 import json
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -38,6 +37,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.vodafone.com.tr"
 STORE_URL = BASE_URL + "/faturaya-ek"
@@ -80,9 +81,14 @@ _NEXT = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
 
 def page_props(session, url, referer):
     """GET a store page and return its __NEXT_DATA__ pageProps (None after all retries)."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, headers={"Referer": referer}, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r) and blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                attempt -= 1  # a block does not use up an error retry
+                continue
             if r.status_code == 404:
                 log.warning("404: %s", url)
                 return None
@@ -93,6 +99,7 @@ def page_props(session, url, referer):
             m = _NEXT.search(r.text)
             if not m:
                 raise ValueError("no __NEXT_DATA__ (challenge page?)")
+            blockwait.ok()
             return json.loads(m.group(1))["props"]["pageProps"]
         except Exception as e:
             log.warning("%s attempt %d/%d failed: %s", url, attempt, RETRY_COUNT, e)
@@ -212,13 +219,16 @@ def main():
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
     try:
-        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+        while True:
+            hr = session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+            if not (blockwait.blocked(hr) and blockwait.wait(f"home page: HTTP {hr.status_code}", hr.headers.get("Retry-After"))):
+                break
     except Exception as e:
         log.warning("home page failed: %s", e)
 
     rows, seen_family, seen_variant, failed = [], set(), set(), []
     for tab, label in tabs:
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
         props = page_props(session, f"{STORE_URL}/{tab}", BASE_URL + "/")
         if props is None:
             failed.append(tab)
@@ -232,7 +242,7 @@ def main():
             seen_family.add(base["family_id"])
             new = []
             if not args.no_details:
-                time.sleep(random.uniform(*PAGE_DELAY))
+                blockwait.pause(*PAGE_DELAY)
                 detail = page_props(session, base["url"], f"{STORE_URL}/{tab}")
                 if detail and detail.get("detail"):
                     new = detail_rows(detail["detail"], base)
@@ -267,6 +277,7 @@ def main():
         writer.writerows(rows)
     log.info("Saved %d rows (%d in stock, %d with a cash price) to %s", len(rows),
              sum(r["in_stock"] is True for r in rows), sum(r["price_type"] == "cash" for r in rows), OUTPUT_FILE)
+    log.info("%s", blockwait.summary())
 
 
 if __name__ == "__main__":

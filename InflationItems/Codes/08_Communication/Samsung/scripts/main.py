@@ -60,6 +60,8 @@ from sitemap_sweep import sweep
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 # Samsung's own top-level categories map 1:1 to TÜİK items; anything else
 # (home appliances, sitemap-sweep "Other (...)") falls back to the name rules.
@@ -374,7 +376,7 @@ def run_scraper(args: argparse.Namespace) -> None:
     final_count = _dedup_csv()
 
     logger.info("Done! Total unique products: %d", final_count)
-    logger.info("Output → %s", config.CSV_OUTPUT_FILE)
+    logger.info("Output → %s; %s", config.CSV_OUTPUT_FILE, blockwait.summary())
 
     # 7. Calculate Inflation (no-op if the inflation module is unavailable).
     if inflation is not None:

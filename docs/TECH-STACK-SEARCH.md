@@ -1009,3 +1009,27 @@ price distribution) → de-duplicate by listing id → `tuik08.classify(title, l
 switches to the price cursor for inventory work; `--max-pages N` reads N pages per sort. Measured default
 run: 304 requests, 152 s at 2 req/s, 5.821 unique rows (5.425 in the 08 basket), 1,8 MB.
 Details: `InflationItems/Codes/Marketplace/n11/README.md`.
+
+## 3.21 Gradual waiting on blocks, shared by all scrapers (2026-12-19)
+
+The first nightly whole-catalogue Teknosa run (2026-12-19) got HTTP 403 from the server's IP after ~25 pages
+at ~2 s per page; four retries 4-16 s apart all failed and the run stopped with 540 of ~370k products.
+Retrying within seconds only repeats the request the site has just refused. All scrapers now share
+`InflationItems/Codes/blockwait.py`:
+
+- a **block** is HTTP 403 / 429 / 503, or a bot-check page served with 200 ("Checking your browser",
+  "Just a moment...", `cf_chl_opt`, PerimeterX / Incapsula / DataDome markers; Cloudflare's
+  `/cdn-cgi/challenge-platform` script alone is not one, it is injected into normal pages too);
+- on a block the scraper **waits and repeats the same request**: 30 s, 1, 2, 5, 10, 15, 15 … min (longer if
+  the site's `Retry-After` asks), and a block does not use up one of the normal error retries;
+- while a block is recent the normal pause between requests is stretched by (1 + level); 20 good responses
+  in a row lower the level by one, so the scraper slows down instead of walking back into the limit;
+- each process has a **waiting budget** (`BLOCK_WAIT_BUDGET_MIN`, default 45 min). When it is used up the
+  request fails as before, so a site that stays closed cannot hold the server queue (the job timeouts in
+  `run_scraper.sh` still apply on top). The whole-catalogue Teknosa server sets a larger budget in its `.env`.
+  `BLOCK_WAIT_STEPS` and `BLOCK_WAIT_DECAY_OK` override the steps and the decay;
+- the final "Saved …" line ends with `blocks: N, waited M min`.
+
+Nothing here works around a block (no proxies, no IP / user-agent / fingerprint rotation, no challenge
+solving): it only waits and slows down. Not converted: Hepsiemlak (its own 35 s → 30 min backoff, run by four
+people from their machines) and PTT AVM / n11 (uncommitted work in progress at the time).

@@ -33,7 +33,6 @@ import csv
 import html as htmllib
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -44,6 +43,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.akakce.com"
 TREE_URL = BASE_URL + "/tum-kategoriler/"
@@ -95,21 +96,24 @@ _stats = {"requests": 0, "seconds": 0.0}
 def fetch(session, path, referer=None):
     """Returns the page HTML, None for a 404 or after all retries fail."""
     url = BASE_URL + path
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             t0 = time.time()
             r = session.get(url, timeout=REQUEST_TIMEOUT, headers={"Referer": referer} if referer else None)
             _stats["requests"] += 1
             _stats["seconds"] += time.time() - t0
-            if r.status_code == 429:
-                log.error("429 Too Many Requests, stopping")
+            if blockwait.blocked(r) or (r.status_code != 404 and "Your request was blocked" in r.text[:5000]):
+                if blockwait.wait(f"{path}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
+                log.error("Akakçe still blocks (HTTP %s) after waiting, stopping", r.status_code)
                 sys.exit(2)
             if r.status_code == 404:
                 return None
-            if "Your request was blocked" in r.text[:5000]:
-                log.error("Akakçe answered 'Your request was blocked.', stopping")
-                sys.exit(2)
             r.raise_for_status()
+            blockwait.ok()
             return r.text
         except SystemExit:
             raise
@@ -218,7 +222,7 @@ def walk_listing(session, path, leaf, max_pages, rows, seen, limit, failed):
     while True:
         if max_pages and page > max_pages:
             break
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
         url_path = path if page == 1 else f"{stem},{page}.html"
         html = fetch(session, url_path, referer=BASE_URL + (path if page > 1 else "/"))
         if html is None:
@@ -263,7 +267,7 @@ def main():
     session.headers.update(HEADERS)
     if fetch(session, "/") is None:
         log.warning("home page failed")
-    time.sleep(random.uniform(*PAGE_DELAY))
+    blockwait.pause(*PAGE_DELAY)
     tree = category_tree(session)
     log.info("/tum-kategoriler/: %d leaf categories", len(tree))
 
@@ -310,7 +314,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products to %s", len(rows), OUTPUT_FILE)
+    log.info("Saved %d products to %s; %s", len(rows), OUTPUT_FILE, blockwait.summary())
 
 
 if __name__ == "__main__":

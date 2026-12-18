@@ -35,6 +35,9 @@ from typing import Any, Dict, List, Optional
 from bs4 import BeautifulSoup
 from curl_cffi import requests
 
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if p.name == "Codes")))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
+
 # ── Configuration & Constants ──────────────────────────────────────────────────
 CATEGORY_NUMBER = 9
 SUB_CATEGORY_NUMBER = "0947001"
@@ -161,7 +164,9 @@ class Browser:
 
     def get(self, url: str) -> Optional[str]:
         """Rendered HTML once the challenge has cleared, else None."""
-        for attempt in range(1, BROWSER_ATTEMPTS + 1):
+        attempt = 0
+        while attempt < BROWSER_ATTEMPTS:
+            attempt += 1
             try:
                 if self.driver is None:
                     self._start()
@@ -170,9 +175,13 @@ class Browser:
                 for _ in range(BROWSER_WAIT):
                     html = self.driver.page_source
                     if CHALLENGE_MARKER not in html and len(html) >= MIN_HTML_CHARS:
+                        blockwait.ok()
                         return html
                     time.sleep(1)
                 logger.warning("Chrome: %s still shows the challenge after %ds", url, BROWSER_WAIT)
+                if blockwait.wait(f"Chrome {url}: challenge did not clear"):
+                    attempt -= 1  # a block does not use up a browser attempt
+                    continue
             except Exception as exc:
                 logger.warning("Chrome: could not load %s: %s", url, exc)
                 self.close()  # a broken driver is restarted on the next attempt
@@ -228,16 +237,25 @@ class MilliPiyangoScraper:
         return self.pages.get(url)
 
     def _curl_fetch(self, url: str, timeout: int, attempts: int) -> Optional[str]:
-        for attempt in range(1, attempts + 1):
+        attempt = 0
+        while attempt < attempts:
+            attempt += 1
             try:
                 logger.info("Fetching %s (attempt %d/%d)...", url, attempt, attempts)
                 resp = self.session.get(url, timeout=timeout)
-                if resp.status_code == 200 and len(resp.text) >= MIN_HTML_CHARS:
-                    return resp.text
                 if CHALLENGE_MARKER in (resp.text or ""):
                     logger.warning("GET %s returned the Akamai challenge page; switching to headless Chrome", url)
                     self.use_browser = True
                     return self.browser.get(url)
+                if blockwait.blocked(resp):
+                    if blockwait.wait(f"GET {url}: HTTP {resp.status_code}", resp.headers.get("Retry-After")):
+                        attempt -= 1  # a block does not use up an error retry
+                        continue
+                    logger.warning("GET %s returned status %d (blocked)", url, resp.status_code)
+                    return None
+                if resp.status_code == 200 and len(resp.text) >= MIN_HTML_CHARS:
+                    blockwait.ok()
+                    return resp.text
                 logger.warning("GET %s returned status %d, %d chars", url, resp.status_code, len(resp.text or ""))
             except Exception as exc:
                 logger.warning("Could not fetch %s: %s", url, exc)
@@ -281,7 +299,7 @@ class MilliPiyangoScraper:
             else:
                 self.items[product_name] = price
                 self.meta[product_name] = (slugify(product_name), url)
-            time.sleep(0.5)
+            blockwait.pause(0.5)
 
     def scrape_milli_piyango_tickets(self) -> None:
         """Scrape Milli Piyango ticket prices for standard and New Year draws."""
@@ -386,7 +404,7 @@ def save_csv(rows: List[Dict[str, Any]], output_path: Path) -> None:
         writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
-    logger.info("Saved %d rows to %s", len(rows), output_path)
+    logger.info("Saved %d rows to %s; %s", len(rows), output_path, blockwait.summary())
 
 
 def main():

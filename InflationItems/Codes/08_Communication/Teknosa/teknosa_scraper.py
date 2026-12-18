@@ -35,7 +35,6 @@ import argparse
 import csv
 import logging
 import os
-import random
 import sys
 import time
 from datetime import datetime
@@ -44,6 +43,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.teknosa.com"
 REQUEST_TIMEOUT = 30
@@ -138,9 +139,16 @@ def fetch_page(session, slug, page):
         url, params, referer = f"{BASE_URL}/search/results", {"q": ":relevance", "text": "", "page": page}, BASE_URL + "/"
     else:
         url, params, referer = f"{BASE_URL}/{slug}/results", {"s": ":relevance", "page": page}, f"{BASE_URL}/{slug}"
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, params=params, headers={"Referer": referer}, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r):
+                if blockwait.wait(f"{slug} page {page}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
+                return None
             if r.status_code == 404:
                 log.warning("%s: 404, category slug may have changed", slug)
                 return None
@@ -148,6 +156,7 @@ def fetch_page(session, slug, page):
             data = r.json()
             if not isinstance(data, dict) or "results" not in data:
                 raise ValueError("no 'results' key (HTML or challenge page?)")
+            blockwait.ok()
             return data
         except Exception as e:  # curl_cffi errors, JSON errors
             log.warning("%s page %d attempt %d/%d failed: %s", slug, page, attempt, RETRY_COUNT, e)
@@ -288,7 +297,7 @@ def main():
             page += 1
             if args.limit and count >= args.limit:
                 break
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
         if args.limit and count >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
@@ -304,7 +313,8 @@ def main():
         sys.exit(1)
 
     os.replace(part, OUTPUT_FILE)
-    log.info("Saved %d products (%d in stock, %d sold by Teknosa) to %s", count, in_stock, own, OUTPUT_FILE)
+    log.info("Saved %d products (%d in stock, %d sold by Teknosa) to %s; %s",
+             count, in_stock, own, OUTPUT_FILE, blockwait.summary())
 
 
 if __name__ == "__main__":

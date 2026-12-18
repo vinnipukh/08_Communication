@@ -29,7 +29,6 @@ import csv
 import html
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -39,6 +38,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.vestel.com.tr"
 REQUEST_TIMEOUT = 60
@@ -137,12 +138,18 @@ REQUEST_TIMES = []
 
 
 def get(session, url, params=None):
-    """GET with retries; returns the text or None. Stops the run on 429."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    """GET with retries; returns the text or None. Waits on a block (blockwait), stops the run on a 429
+    that outlasts the block-wait budget."""
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             t = time.time()
             r = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
             REQUEST_TIMES.append(time.time() - t)
+            if blockwait.blocked(r) and blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                attempt -= 1  # a block does not use up an error retry
+                continue
             if r.status_code == 429:
                 log.error("429 Too Many Requests at %s, stopping", url)
                 sys.exit(2)
@@ -150,6 +157,7 @@ def get(session, url, params=None):
                 log.warning("%s: 404, category slug may have changed", url)
                 return None
             r.raise_for_status()
+            blockwait.ok()
             return r.content.decode("utf-8", "replace")
         except SystemExit:
             raise
@@ -244,7 +252,7 @@ def main():
                 break
             if total_pages is not None and page > total_pages:
                 break
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
             params = {"page": page, "dropListingPageSize": PAGE_SIZE, "contentOnly": "true"}
             text = get(session, f"{BASE_URL}/{slug}", params=params)
             if text is None:
@@ -285,7 +293,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products to %s", len(rows), OUTPUT_FILE)
+    log.info("Saved %d products to %s; %s", len(rows), OUTPUT_FILE, blockwait.summary())
 
 
 if __name__ == "__main__":

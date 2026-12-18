@@ -18,6 +18,9 @@ from pypdf import PdfReader
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if p.name == "Codes")))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -161,7 +164,8 @@ def build_session():
         read=5,
         status=5,
         backoff_factor=1,
-        status_forcelist=[429, 500, 502, 503, 504],
+        # 429/503 are left to blockwait (gradual wait) in get_blockwait.
+        status_forcelist=[500, 502, 504],
         allowed_methods=["GET"],
         respect_retry_after_header=True,
     )
@@ -175,6 +179,22 @@ def build_session():
     return session
 
 
+def get_blockwait(session, url, **kwargs):
+    """session.get(), waiting gradually (blockwait) while the site answers 403/429/503 or a bot check.
+    When the block-wait budget is used up the blocked response is returned and fails as before."""
+    while True:
+        response = session.get(url, **kwargs)
+        # Only HTML bodies are checked for bot-check markers (PDF bodies are not decoded).
+        html = "html" in response.headers.get("Content-Type", "").lower()
+        text = response.text if response.status_code == 200 and html else ""
+        if blockwait.is_block(response.status_code, text):
+            if blockwait.wait(f"{url}: HTTP {response.status_code}", response.headers.get("Retry-After")):
+                continue
+            return response
+        blockwait.ok()
+        return response
+
+
 def normalize_text(value):
     return " ".join(str(value or "").replace("\xa0", " ").split()).strip()
 
@@ -185,7 +205,8 @@ def get_usd_try(session, override=None):
         logger.info("Using manual USD/TRY rate: %s", rate)
         return rate
 
-    response = session.get(
+    response = get_blockwait(
+        session,
         TCMB_URL,
         timeout=REQUEST_TIMEOUT,
     )
@@ -225,7 +246,7 @@ def discover_brochure_urls(session):
     found = []
 
     try:
-        home = session.get(SITE_URL, timeout=REQUEST_TIMEOUT)
+        home = get_blockwait(session, SITE_URL, timeout=REQUEST_TIMEOUT)
         home.raise_for_status()
 
         pages = [home.text]
@@ -234,7 +255,7 @@ def discover_brochure_urls(session):
             if "umre" not in fold_text(unquote(link)):
                 continue
 
-            response = session.get(urljoin(SITE_URL, link), timeout=REQUEST_TIMEOUT)
+            response = get_blockwait(session, urljoin(SITE_URL, link), timeout=REQUEST_TIMEOUT)
 
             if response.ok:
                 pages.append(response.text)
@@ -273,7 +294,7 @@ def download_pdfs(session):
         logger.info("Downloading Diyanet brochure: %s", name)
 
         try:
-            response = session.get(url, timeout=REQUEST_TIMEOUT)
+            response = get_blockwait(session, url, timeout=REQUEST_TIMEOUT)
             response.raise_for_status()
         except requests.RequestException as error:
             logger.warning("%s: download failed (%s); skipped", name, error)
@@ -885,6 +906,7 @@ def main():
     print("Rows:", len(rows))
     print("USD/TRY:", usd_try_rate)
     print("File:", output_file)
+    print("Blocks:", blockwait.summary())
     print("------------------------------------------")
 
 

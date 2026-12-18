@@ -28,7 +28,6 @@ import argparse
 import csv
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -42,6 +41,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 REQUEST_TIMEOUT = 30
 RETRY_COUNT = 4
@@ -109,12 +110,20 @@ def output_file(store):
 
 def fetch(session, url, referer=None):
     """Returns the HTML of one page, '' for a 404, or None after all retries fail."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, headers={"Referer": referer} if referer else None, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r):
+                if blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
+                return None
             if r.status_code == 404:
                 return ""
             r.raise_for_status()
+            blockwait.ok()
             return r.text
         except Exception as e:  # curl_cffi errors
             log.warning("%s attempt %d/%d failed: %s", url, attempt, RETRY_COUNT, e)
@@ -259,7 +268,7 @@ def crawl_category(session, base, slug, label, args, rows, seen, failed, scope_f
         if (pages and page >= pages) or (args.max_pages and page >= args.max_pages) or (not pages and not added):
             break
         page += 1
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
     return cards_seen, total, dropped
 
 
@@ -279,7 +288,7 @@ def run(site, argv=None):
     session.headers.update(HEADERS)
     base = site.base_url
     home = fetch(session, base + "/")  # home page first (cookies), and the category menu
-    time.sleep(random.uniform(*PAGE_DELAY))
+    blockwait.pause(*PAGE_DELAY)
 
     # A top-menu page lists every product of its branch (checked: /televizyon has the 49 TVs incl. the
     # 12 /hotel-tv ones), so only the top-level pages are crawled; a child page is used only when the
@@ -306,13 +315,13 @@ def run(site, argv=None):
             for kid in kids:
                 if args.limit and len(rows) >= args.limit:
                     break
-                time.sleep(random.uniform(*PAGE_DELAY))
+                blockwait.pause(*PAGE_DELAY)
                 _, totals[kid], d = crawl_category(session, base, kid, label, args, rows, seen, failed, scope_filter)
                 dropped += d
         if args.limit and len(rows) >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
 
     log.info("site counters: %s", ", ".join(f"{k}={v}" for k, v in totals.items()))
     if failed:
@@ -330,7 +339,7 @@ def run(site, argv=None):
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products to %s", len(rows), out)
+    log.info("Saved %d products to %s; %s", len(rows), out, blockwait.summary())
 
 
 if __name__ == "__main__":

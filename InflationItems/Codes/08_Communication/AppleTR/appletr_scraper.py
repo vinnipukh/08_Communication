@@ -35,7 +35,6 @@ import argparse
 import csv
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -45,6 +44,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.apple.com"
 SHOP = BASE_URL + "/tr/shop"
@@ -119,17 +120,26 @@ PRODUCT_LINK_RE = re.compile(r'/shop/product/([a-z0-9]{5,10}/[a-z])(?:/([a-z0-9-
 
 def fetch(session, url, params=None, as_json=False):
     """Returns text (or decoded JSON), or None after all retries fail (404 -> None at once)."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             headers = {"Referer": SHOP + "/"}
             if as_json:
                 headers["Accept"] = "application/json, text/plain, */*"
             r = session.get(url, params=params, headers=headers, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r):
+                if blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
+                return None
             if r.status_code == 404:
                 log.warning("%s: 404", url)
                 return None
             r.raise_for_status()
-            return r.json() if as_json else r.text
+            data = r.json() if as_json else r.text
+            blockwait.ok()
+            return data
         except Exception as e:  # curl_cffi errors, JSON errors
             log.warning("%s attempt %d/%d failed: %s", url, attempt, RETRY_COUNT, e)
             time.sleep(BACKOFF * attempt)
@@ -176,7 +186,10 @@ def main():
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
     try:  # home page first, like a visitor
-        session.get(SHOP + "/", timeout=REQUEST_TIMEOUT)
+        while True:
+            hr = session.get(SHOP + "/", timeout=REQUEST_TIMEOUT)
+            if not (blockwait.blocked(hr) and blockwait.wait(f"home page: HTTP {hr.status_code}", hr.headers.get("Retry-After"))):
+                break
     except Exception as e:
         log.warning("home page failed: %s", e)
 
@@ -190,7 +203,7 @@ def main():
         url = path if path.startswith("http") else f"{SHOP}/{path}"
         text = fetch(session, url)
         pages_read += 1
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
         if text is None:
             failed.append(url)
             return None
@@ -269,7 +282,7 @@ def main():
         if args.limit and len(rows) >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
 
     if failed:
         log.warning("failed requests: %s", ", ".join(failed))
@@ -283,7 +296,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products to %s", len(rows), OUTPUT_FILE)
+    log.info("Saved %d products to %s; %s", len(rows), OUTPUT_FILE, blockwait.summary())
 
 
 if __name__ == "__main__":

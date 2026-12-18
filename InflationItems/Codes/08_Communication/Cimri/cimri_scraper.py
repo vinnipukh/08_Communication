@@ -31,7 +31,6 @@ import html
 import json
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -41,6 +40,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.cimri.com"
 REQUEST_TIMEOUT = 30
@@ -128,18 +129,25 @@ TAG_RE = re.compile(r"<[^>]+>")
 
 def fetch_html(session, url, params=None, referer=None):
     """Returns the page HTML, or None after all retries fail (404 -> None at once)."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, params=params, headers={"Referer": referer or BASE_URL + "/"},
                             timeout=REQUEST_TIMEOUT)
             if r.status_code == 404:
                 log.warning("%s: 404, slug may have changed", url)
                 return None
-            if r.status_code in (403, 429) or "Güvenlik doğrulaması" in r.text[:3000]:
+            if blockwait.blocked(r) or "Güvenlik doğrulaması" in r.text[:3000]:
                 # Cloudflare JS challenge ("Güvenlik doğrulaması | Cimri") or rate limit: we do not
-                # solve challenges and do not retry into a block, so stop the whole run here.
+                # solve challenges; wait with growing pauses and try again, and stop the whole run
+                # once the block-wait budget is used up.
+                if blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
                 raise Blocked(f"{url}: HTTP {r.status_code}, bot challenge / rate limit")
             r.raise_for_status()
+            blockwait.ok()
             return r.text
         except Blocked:
             raise
@@ -155,7 +163,11 @@ class Blocked(Exception):
 
 def sitemap_categories(session):
     """--all-categories: every category slug in cimri's own category sitemap (4,706 on 2026-12-18)."""
-    r = session.get(BASE_URL + "/sitemaps/category.xml", timeout=REQUEST_TIMEOUT)
+    while True:
+        r = session.get(BASE_URL + "/sitemaps/category.xml", timeout=REQUEST_TIMEOUT)
+        if not (blockwait.blocked(r) and blockwait.wait(f"category sitemap: HTTP {r.status_code}",
+                                                        r.headers.get("Retry-After"))):
+            break
     r.raise_for_status()
     slugs = re.findall(r"<loc>https://www\.cimri\.com/([a-z0-9-]+)</loc>", r.text)
     return [(s, s) for s in dict.fromkeys(slugs)]
@@ -303,7 +315,10 @@ def main():
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
     try:
-        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+        while True:
+            hr = session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+            if not (blockwait.blocked(hr) and blockwait.wait(f"home page: HTTP {hr.status_code}", hr.headers.get("Retry-After"))):
+                break
     except Exception as e:
         log.warning("home page failed: %s", e)
     if args.all_categories:
@@ -318,7 +333,7 @@ def main():
             try:
                 page_html = fetch_html(session, url, params={"page": page} if page > 1 else None, referer=url)
             except Blocked as e:
-                log.error("blocked, stopping: %s", e)
+                log.error("blocked, stopping: %s (%s)", e, blockwait.summary())
                 sys.exit(1)
             if page_html is None:
                 failed.append(f"{slug} page {page}")
@@ -351,11 +366,11 @@ def main():
             page += 1
             if args.limit and len(rows) >= args.limit:
                 break
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
         if args.limit and len(rows) >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
 
     if failed:
         log.warning("failed requests: %s", ", ".join(failed))
@@ -372,6 +387,7 @@ def main():
     log.info("Saved %d products (%d from embedded JSON, %d with an offer count) to %s", len(rows),
              sum(r["source"] == "json" for r in rows), sum(r["offer_count"] is not None for r in rows),
              OUTPUT_FILE)
+    log.info("%s", blockwait.summary())
 
 
 if __name__ == "__main__":

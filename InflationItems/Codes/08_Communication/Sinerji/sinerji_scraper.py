@@ -26,7 +26,6 @@ import argparse
 import csv
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -37,6 +36,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.sinerji.gen.tr"
 CATEGORY_SITEMAP = BASE_URL + "/sitemaps/categories-v3.xml"
@@ -98,10 +99,15 @@ log = logging.getLogger("sinerji")
 
 def fetch(session, url, params=None, referer=None):
     """Returns the response text, or None after all retries fail."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, params=params, timeout=REQUEST_TIMEOUT,
                             headers={"Referer": referer} if referer else None)
+            if blockwait.blocked(r) and blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                attempt -= 1  # a block does not use up an error retry
+                continue
             if r.status_code == 429:
                 log.error("429 Too Many Requests, stopping")
                 sys.exit(2)
@@ -109,6 +115,7 @@ def fetch(session, url, params=None, referer=None):
                 log.warning("%s: 404", url)
                 return None
             r.raise_for_status()
+            blockwait.ok()
             return r.text
         except SystemExit:
             raise
@@ -218,7 +225,7 @@ def main():
     base = menu_categories(home)
     log.info("menu: %d categories", len(base))
     if args.all_categories:
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
         known = {s for s, _ in base}
         extra = [c for c in sitemap_categories(session) if c[0] not in known]
         log.info("category sitemap: %d more categories", len(extra))
@@ -238,7 +245,7 @@ def main():
         while True:
             if args.max_pages and page > args.max_pages:
                 break
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
             html = fetch(session, f"{BASE_URL}/{slug}", params={"px": page} if page > 1 else None,
                          referer=BASE_URL + "/")
             if html is None:
@@ -281,7 +288,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products to %s", len(rows), OUTPUT_FILE)
+    log.info("Saved %d products to %s; %s", len(rows), OUTPUT_FILE, blockwait.summary())
 
 
 if __name__ == "__main__":

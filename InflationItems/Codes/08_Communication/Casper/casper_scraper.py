@@ -31,7 +31,6 @@ import csv
 import html
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -41,6 +40,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.casper.com.tr"
 REQUEST_TIMEOUT = 30
@@ -110,13 +111,21 @@ TAG_RE = re.compile(r"<[^>]+>")
 
 def fetch_html(session, url, params=None):
     """Returns the page HTML, or None after all retries fail (404 -> None at once)."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, params=params, headers={"Referer": BASE_URL + "/"}, timeout=REQUEST_TIMEOUT)
+            if blockwait.blocked(r):
+                if blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
+                return None
             if r.status_code == 404:
                 log.warning("%s: 404, slug may have changed", url)
                 return None
             r.raise_for_status()
+            blockwait.ok()
             return r.text
         except Exception as e:  # curl_cffi errors
             log.warning("%s %s attempt %d/%d failed: %s", url, params or "", attempt, RETRY_COUNT, e)
@@ -199,7 +208,7 @@ def main():
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
     fetch_html(session, BASE_URL + "/")  # home page first
-    time.sleep(random.uniform(*PAGE_DELAY))
+    blockwait.pause(*PAGE_DELAY)
 
     rows, seen, failed, skipped = [], set(), [], 0
     for slug, label in categories:
@@ -239,11 +248,11 @@ def main():
             page += 1
             if args.limit and len(rows) >= args.limit:
                 break
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
         if args.limit and len(rows) >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
 
     if failed:
         log.warning("failed categories: %s", ", ".join(failed))
@@ -257,7 +266,8 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products (%d cards without price skipped) to %s", len(rows), skipped, OUTPUT_FILE)
+    log.info("Saved %d products (%d cards without price skipped) to %s; %s", len(rows), skipped, OUTPUT_FILE,
+             blockwait.summary())
 
 
 if __name__ == "__main__":

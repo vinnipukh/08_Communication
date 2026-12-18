@@ -29,7 +29,6 @@ import csv
 import html
 import logging
 import os
-import random
 import re
 import sys
 import time
@@ -39,6 +38,8 @@ from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import tuik08  # noqa: E402  (08_Communication/tuik08.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.epey.com"
 REQUEST_TIMEOUT = 30
@@ -143,15 +144,21 @@ class Blocked(Exception):
 
 def fetch_html(session, url, referer):
     """Returns the page HTML, or None after all retries fail (404 -> None at once)."""
-    for attempt in range(1, RETRY_COUNT + 1):
+    attempt = 0
+    while attempt < RETRY_COUNT:
+        attempt += 1
         try:
             r = session.get(url, headers={"Referer": referer}, timeout=REQUEST_TIMEOUT)
             if r.status_code == 404:
                 log.warning("%s: 404, slug may have changed (or past the last page)", url)
                 return None
-            if r.status_code in (403, 429):  # no retrying into a block / rate limit
+            if blockwait.blocked(r):  # block / rate limit: wait with growing pauses, stop when the budget is used up
+                if blockwait.wait(f"{url}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
                 raise Blocked(f"{url}: HTTP {r.status_code}")
             r.raise_for_status()
+            blockwait.ok()
             return r.text
         except Blocked:
             raise
@@ -230,7 +237,11 @@ def main():
     session.headers.update(HEADERS)
     home = ""
     try:
-        home = session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT).text
+        while True:
+            hr = session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+            if not (blockwait.blocked(hr) and blockwait.wait(f"home page: HTTP {hr.status_code}", hr.headers.get("Retry-After"))):
+                break
+        home = hr.text
     except Exception as e:
         log.warning("home page failed: %s", e)
     if args.all_categories:
@@ -251,7 +262,7 @@ def main():
             try:
                 page_html = fetch_html(session, url, referer=first_url)
             except Blocked as e:
-                log.error("blocked, stopping: %s", e)
+                log.error("blocked, stopping: %s (%s)", e, blockwait.summary())
                 sys.exit(1)
             if page_html is None:
                 if page == 1:
@@ -290,11 +301,11 @@ def main():
             page += 1
             if args.limit and len(rows) >= args.limit:
                 break
-            time.sleep(random.uniform(*PAGE_DELAY))
+            blockwait.pause(*PAGE_DELAY)
         if args.limit and len(rows) >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
-        time.sleep(random.uniform(*PAGE_DELAY))
+        blockwait.pause(*PAGE_DELAY)
 
     if failed:
         log.warning("failed categories: %s", ", ".join(failed))
@@ -308,7 +319,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d products to %s", len(rows), OUTPUT_FILE)
+    log.info("Saved %d products to %s; %s", len(rows), OUTPUT_FILE, blockwait.summary())
 
 
 if __name__ == "__main__":

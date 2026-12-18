@@ -60,6 +60,9 @@ from curl_cffi import requests
 from curl_cffi.requests.exceptions import CertificateVerifyError
 from pypdf import PdfReader
 
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if p.name == "Codes")))
+import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
+
 IGDAS_FEES_URL = "https://igdas.istanbul/musteri-hizmetleri/fiyat-tarifeleri/baglanti-guvence-ve-hizmet-bedelleri"
 IGDAS_PRICE_PAGE = "https://igdas.istanbul/musteri-hizmetleri/fiyat-tarifeleri/perakende-satis-fiyatlari"
 IGDAS_API = "https://api.igdas.istanbul/Sap/Sap/PerakendeSatisFiyati"
@@ -105,8 +108,10 @@ class Client:
         self.session = requests.Session(impersonate="chrome", verify=verify)
 
     def request(self, method: str, url: str, **kwargs):
-        for attempt in range(1, len(BACKOFF) + 2):
-            wait = self.delay * random.uniform(0.8, 1.4) - (time.monotonic() - self._last)
+        attempt = 0
+        while attempt < len(BACKOFF) + 1:
+            attempt += 1
+            wait = self.delay * random.uniform(0.8, 1.4) * (1 + blockwait.level()) - (time.monotonic() - self._last)
             if wait > 0:
                 time.sleep(wait)
             try:
@@ -117,7 +122,12 @@ class Client:
                 log.warning("%s attempt %d: %s", url, attempt, exc)
                 resp = None
             self._last = time.monotonic()
+            if resp is not None and blockwait.blocked(resp):
+                if blockwait.wait(f"{url}: HTTP {resp.status_code}", resp.headers.get("Retry-After")):
+                    attempt -= 1  # a block does not use up an error retry
+                    continue
             if resp is not None and resp.status_code == 200:
+                blockwait.ok()
                 return resp
             status = resp.status_code if resp is not None else "error"
             log.warning("%s attempt %d: HTTP %s", url, attempt, status)
@@ -439,7 +449,8 @@ def main():
         paths = [args.output]
     else:
         paths = write_store_csvs(rows, today.isoformat(), collected_at)
-    log.info("wrote %d rows to %s in %.1f s", len(rows), ", ".join(map(str, paths)), time.monotonic() - started)
+    log.info("wrote %d rows to %s in %.1f s; %s", len(rows), ", ".join(map(str, paths)), time.monotonic() - started,
+             blockwait.summary())
     if failed:
         log.error("incomplete run, failed: %s", ", ".join(failed))
         sys.exit(1)
