@@ -57,6 +57,11 @@ for attempt in 1 2 3; do
       exit 0
     fi
     commit=$(git commit-tree "$tree" -p "$base" -m "chore(data): $LABEL scrape $(date +%F) (server)")
+    # an empty $commit would push ":main", i.e. ask GitHub to delete the branch (no git identity set)
+    if [ -z "$commit" ]; then
+      echo "push: FAILED, git commit-tree made no commit (set user.name / user.email, see README)"
+      exit 1
+    fi
     if git push -q origin "$commit:refs/heads/$BRANCH"; then
       echo "push: $(git diff-tree --no-commit-id --name-only -r "$commit" | wc -l) file(s) -> $BRANCH ${commit:0:7}"
       mv "$NEXT" "$STAMP"
