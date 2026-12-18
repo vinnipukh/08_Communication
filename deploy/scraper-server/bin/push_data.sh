@@ -25,7 +25,9 @@ BRANCH=main
 LABEL="${1:-manual}"
 
 cd "$ROOT" || exit 1
-export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=30"
+# GIT_SSH_KEY (optional, from .env via run_scraper.sh): the deploy key file, for servers without a
+# ~/.ssh/config entry for GitHub (the tech-retail servers set it, the main server uses ~/.ssh/config)
+export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=30${GIT_SSH_KEY:+ -i $GIT_SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new}"
 [ -f "$STAMP" ] || touch -d '1 day ago' "$STAMP"
 
 # taken before the scan: a CSV written while we push is picked up next time
