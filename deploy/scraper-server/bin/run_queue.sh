@@ -26,6 +26,9 @@ DEFAULT_QUEUE=(
   report:telecom
   rec_small rec_medium rec_shops rec_dr
   report:recreation
+  # tech retail (2026-12-18), after the queue's usual ~06:30 end: ~1.5 h together.
+  # Teknosa runs on its own server; Gaming.gen.tr challenges server IPs, so it is not here.
+  arcelik beko gurgencler vodafonemagaza appletr vestel turkcellpasaj monster casper ttemagaza itopya
 )
 if [ $# -gt 0 ]; then QUEUE=("$@"); else QUEUE=("${DEFAULT_QUEUE[@]}"); fi
 
