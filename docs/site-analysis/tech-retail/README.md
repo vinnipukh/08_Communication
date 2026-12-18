@@ -1,45 +1,75 @@
-# Teknoloji perakende siteleri (08_Communication) — durum, 2026-12-18
+# Teknoloji perakende siteleri (08_Communication): durum ve VPS hesabı, 2026-12-18
 
-Branch `claude/tech-scrapers`. Hiçbir scraper henüz canlı çalıştırılmadı (yazıldığı ortam bu sitelere
-erişemiyordu). Her birini önce `--limit 100` ile çalıştırın. HTML okuyan scraper'larda seçiciler ham HTML'de
-doğrulanmadı; 0 ürün dönerse seçiciyi düzeltin.
+Hepsi 2026-12-18'de ev IP'sinden curl_cffi ile canlı denendi (`--limit 100` ve kategori başına 1 sayfa
+koşuları). Hiçbirinde tarayıcı yok. Bot doğrulaması çözülmedi ya da aşılmadı. Sunucuda zaten her gün çalışan
+7 mağaza (Vatan, Pozitif, Beymen, D&R, Samsung, Huawei, Xiaomi) bu listede ve VPS hesabında yok.
 
-## Scraper yazılanlar
+Varsayılan koşu TÜİK 08 kategorileri. `--all-categories` sitenin tamamını gezer.
+`deploy/scraper-server/bin/run_scraper.sh <ad>` ile çalışırlar, ama henüz crontab'da değiller.
 
-| Site | Klasör | Yol | Doğrulama |
-|---|---|---|---|
-| Teknosa | 08_Communication/Teknosa | JSON: `/<slug>-c-<id>/results?s=%3Arelevance&page=N` (0'dan, 20'lik) | JSON tarayıcıda görüldü. robots `*s=*` yasaklıyor |
-| Reeder | 08_Communication/Reeder | Shopify `/products.json?limit=250&page=N` | JSON tarayıcıda görüldü |
-| Apple TR | 08_Communication/AppleTR | `apple.com/tr/shop/mcm/product-price?parts=...` + buy sayfalarından parça no | Fiyat JSON'u görüldü; parça no toplama regex'i doğrulanmadı |
-| Cimri | 08_Communication/Cimri | `<slug>?page=N`, gömülü `__OCTOPUS_DATA__` JSON, yoksa HTML | JSON anahtarları doğrulanmadı (`source` kolonuna bakın) |
-| Epey | 08_Communication/Epey | HTML `/<kat>/<N>/` | Seçiciler doğrulanmadı |
-| İtopya | 08_Communication/Itopya | HTML `<slug>_k<id>?pg=N` (kümülatif) | Seçiciler doğrulanmadı |
-| İncehesap | 08_Communication/Incehesap | HTML `/<slug>/sayfa-N/`, kartlarda `data-product` JSON | Seçiciler doğrulanmadı; Cloudflare JS olabilir |
-| Troy | 08_Communication/Troy | HTML `/<kategori>?p=N` (48'lik) | Yapısal parser, sınıf adı yok |
-| Arçelik | 08_Communication/Arcelik | HTML `/<slug>?page=N`; OCC `/ws/v2` 403 + robots yasak | `div.prd-inner` doğrulanmadı |
-| Beko | 08_Communication/Beko | Arçelik kodunu kullanır | Aynı |
-| Casper | 08_Communication/Casper | HTML, kategori sayfası tek sayfa | Telefonlar bugün fiyatsız/stoksuz |
-| Getmobil | 08_Communication/Getmobil | HTML `/satin-al/<kat>/?pageNumber=N`; `/api/` robots yasak | Model başına en düşük "X TL'den" fiyat |
-| Türk Telekom eMağaza | 08_Communication/TurkTelekomEmagaza | HTML `emagaza.turktelekom.com.tr/tr/<kat>?page=N` | Peşin ve faturaya ek taksit ayrı |
-| Çiçeksepeti | Marketplace/Ciceksepeti | HTML `/d/<slug>?page=N` | Satıcı adı okunmuyor |
+## Durum
 
-## API yolu bulunamayanlar (bilgisayardan denenecek)
+| Site | Klasör | `run_scraper.sh` | Durum | Veri yolu |
+|---|---|---|---|---|
+| Akakçe | Akakce | akakce | çalışıyor | HTML `/<yaprak>,N.html`, 32/sayfa, liste 50. sayfada biter |
+| Teknosa | Teknosa | teknosa | çalışıyor | Hybris JSON `/<slug>-c-<id>/results`, tüm site `/search/results?text=` |
+| Epey | Epey | epey | çalışıyor | HTML `/<kat>/<N>/` |
+| Getmobil | Getmobil | getmobil | çalışıyor | Kategori sayfasındaki JSON-LD, 12/sayfa |
+| İncehesap | Incehesap | incehesap | çalışıyor | HTML `#product-grid > div.product[data-product]`, 18/sayfa |
+| İtopya | Itopya | itopya | çalışıyor | HTML `<slug>_k<id>?pg=N` (kümülatif) |
+| Gürgençler | Gurgencler | gurgencler | çalışıyor | Magento, `window.insider_object.listing` JSON, 24/sayfa. robots `Crawl-delay: 10`, uyuluyor |
+| Gaming.gen.tr | GamingGenTr | gaminggentr | kısmen | HTML sayfaları "Checking your browser" doğrulaması arkasında; WooCommerce Store API `/wp-json/wc/store/v1/products` doğrulamasız. Stokta olmayanlar ve hazır PC paketleri fiyatsız |
+| Troy | Troy | troy | çalışıyor | HTML `/<kategori>?p=N`, 48/sayfa |
+| Sinerji | Sinerji | sinerji | çalışıyor | HTML `<slug>-c-<id>?px=N`, 24/sayfa |
+| Teknobiyotik | Teknobiyotik | teknobiyotik | çalışıyor | Magento 1 HTML `?limit=500`. robots `Crawl-delay: 5`, uyuluyor |
+| Turkcell Pasaj | TurkcellPasaj | turkcellpasaj | çalışıyor | Next.js verisi `initialInfiniteProductsData`; sadece taksitli kartlar için ürün sayfası |
+| Arçelik | Arcelik | arcelik | çalışıyor | HTML `/<üst-menü>?page=N` (1'den), `div.prd-inner` |
+| Beko | Beko | beko | çalışıyor | Arçelik kodu, `beko.com.tr` |
+| Apple TR | AppleTR | appletr | çalışıyor | Mağaza sayfalarından parça no + `/tr/shop/mcm/product-price` (50 parça/istek) |
+| Vodafone | VodafoneMagaza | vodafonemagaza | çalışıyor | `/faturaya-ek/<sekme>` `__NEXT_DATA__`; peşin fiyat ve planlar için aile başına ürün sayfası |
+| Vestel | Vestel | vestel | çalışıyor | `?contentOnly=true&dropListingPageSize=96`. Telefon/bilgisayar artık satılmıyor |
+| Gamegaraj | Gamegaraj | gamegaraj | çalışıyor | HTML + ld+json ItemList, 24/sayfa |
+| Casper | Casper | casper | çalışıyor | HTML, kategori tek sayfa. Telefonlar fiyatsız/stoksuz |
+| Reeder | Reeder | reeder | çalışıyor | Shopify `/products.json`. Ana sayfasız ilk istekte 429 alındı; ana sayfa önce açılıyor, 429'da durur |
+| Monster Notebook | MonsterNotebook | monster | çalışıyor | HTML `/<kategori>/?page=N` |
+| TT eMağaza | TurkTelekomEmagaza | ttemagaza | çalışıyor | HTML `a.dls-device-card`, 15/sayfa |
+| Cimri | Cimri | — | engelli | Kategori sayfaları ve sitemap.xml 403 Cloudflare JS doğrulaması. Scraper ilk 403'te durur |
+| Easycep | — | — | site bozuk | Kategori sayfaları gerçek tarayıcıda da "Sonuç bulunamadı", API 500 veriyor. Sonra tekrar denenmeli |
 
-| Site | Ne oldu | İpucu |
-|---|---|---|
-| Akakçe | Site güvenlik duvarı: "Your request was blocked." | curl_cffi ile ev IP'sinden denenmeli |
-| Sinerji (sinerji.gen.tr) | Aynı blok sayfası | HTML `<slug>-c-<id>?px=N`, `section.productList` / `article.product`; kategori sitemap'i var |
-| Gaming.gen.tr | "Checking your browser" bot doğrulaması | — |
-| Gürgençler | Cloudflare Turnstile doğrulaması | — |
-| Vodafone | `upstream connect error ... remote reset` (3 deneme) | `vodafone.com.tr/cihazlar/telefonlar` |
-| Turkcell Pasaj | API yok; HTML `/pasaj/c/cep-telefonu-352?page=N` (48'lik) | Android kartların çoğunda peşin fiyat yok, sadece "Kartsız X TL'den taksit". Sadece peşin fiyatlı kartlar çekilebilir |
-| Easycep | Next.js, ürünler istemcide yükleniyor; kategori sayfası "Sonuç bulunamadı" | Tarayıcı DevTools'ta XHR'a bakılmalı |
-| Monster Notebook | Eski ASP.NET; `Page/Get`, `Widget/Get` uçları çözülemedi | HTML `/laptop/?page=N` fiyatları içeriyor |
-| Lenovo TR | Sitede fiyat yok (sadece katalog / bayi listesi) | — |
-| Philips TR | Ses/TV'de fiyat yok; PRX ürün API'si fiyatsız | — |
-| Grundig | Sitede fiyat yok | Grundig TV'ler Arçelik/Beko scraper'larında var |
+## Sitenin tamamını her gün çekmek için VPS sayısı
 
-Kapsam dışı (kullanıcı kararı): Hepsiburada, Trendyol, Amazon (Hugging Face'e ayrıca gidiyor).
+Varsayımlar:
+- 1 VPS = 1 IP, üzerinde tek bağlantılı, sıralı bir tarayıcı.
+- İstekler arası bekleme ortalama 1,2 sn. Gürgençler 10 sn, Teknobiyotik 5,75 sn bekler (robots.txt).
+- Bir VPS günde 20 saat çalışır.
+- Süre = istek sayısı × (bekleme + ölçülen cevap süresi).
+- Ürün sayıları sitenin kendi sayaçlarından alındı. Epey'inki sitemap'ten tahmin.
 
-Henüz yapılmayanlar: `deploy/scraper-server/bin/run_scraper.sh` ve `SCRAPER_TIMETABLE.md` kayıtları,
-`requirements` güncellemesi (curl_cffi, beautifulsoup4, lxml).
+| Site | Sitenin tamamı (ürün) | İstek/gün | Süre/gün | VPS |
+|---|---|---|---|---|
+| Akakçe | ~23,6 milyon (teknoloji ~5,2 milyon) | ~737.500 | ~277 sa | **14** (sadece teknoloji: ~61 sa, 4) |
+| Teknosa | 369.910 | 18.496 | ~21,6 sa | **2** |
+| Epey | ~460.000 (tahmin; teknoloji ~85.200) | ~15.900 | ~15 sa | **1** (tek başına) |
+| Getmobil | 14.734 | 1.228 | ~30 dk | ortak 1 |
+| Gürgençler | 4.161 | 174 | ~31 dk (10 sn bekleme) | ortak 1 |
+| Vodafone | 895 aile | ~900 | ~20 dk | ortak 1 |
+| İncehesap | 6.231 | ~450 | ~16 dk | ortak 1 |
+| Teknobiyotik | ~1.930 | ~95 | ~11 dk | ortak 1 |
+| İtopya | 6.975 (sitemap) | ~220 | ~8 dk | ortak 1 |
+| Troy | 2.921 | ~240 | ~8 dk | ortak 1 |
+| Gaming.gen.tr | 4.138 | 42 | ~7 dk | ortak 1 |
+| Kalan 10 site (Sinerji, Turkcell, Arçelik, Beko, Apple, Vestel, Gamegaraj, Casper, Reeder, Monster, TT) | birkaç yüz–2.750 arası | 2–115 | her biri ≤3 dk | ortak 1 |
+| Cimri | 2.900.927 (sitemap URL'i) | ~97.000 | ~35 sa | (2, engel kalkarsa) |
+
+Kalan 19 site toplam ~2,5 saat sürüyor ve tek bir VPS'e sığıyor. Toplam: Akakçe 14 + Teknosa 2 +
+Epey 1 + ortak 1 = **18 VPS**. Akakçe'nin yalnızca teknoloji kısmı çekilirse **8 VPS**. Cimri'nin engeli kalkarsa +2.
+
+Notlar:
+- **Akakçe'nin sayısı bir üst sınır.** Bir liste en fazla 50 sayfa (1.600 ürün) gösteriyor;
+  `--expand-filters` filtre sayfalarına iniyor ama 23,6 milyonun hepsine sayfalayarak ulaşılamaz. Ayrıca
+  14 IP'ye bölmek siteye toplamda ~10 istek/sn demek. Bu, tek IP sınırını dağıtarak aşmaya yakın
+  bir durum ve sitenin tepkisi denenmedi.
+- **Teknosa ve Epey:** Sayıların çoğu pazaryeri aksesuarı ve eski modeller. Tüm site yerine
+  teknoloji kategorileri çekilirse ikisi de ortak VPS'e sığar.
+- **Epey:** robots.txt kategori sayfalarına izin veriyor, ama yapay zeka eğitim tarayıcılarını
+  (ClaudeBot, GPTBot) tüm siteden yasaklıyor.

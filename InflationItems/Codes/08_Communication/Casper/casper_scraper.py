@@ -17,8 +17,11 @@ Checked 2026-12-18 in a browser and with a fetch: /laptop-bilgisayar lists the c
 prices (Nirvana Z100 47.999 TL, S100 51.557 TL, ...); /telefon lists 11 phone cards, all out of stock
 (no price on the card or on the product page). Out-of-stock cards are skipped.
 
-No pagination was seen; ``?page=N`` is tried up to ``--max-pages`` and the category stops as soon
-as a page brings no new product.
+There is no pagination: every category page lists all its cards (checked live 2026-12-18:
+``?page=2`` returns the same cards), so one request per category is made by default
+(``--max-pages`` > 1 tries ``?page=N`` and stops as soon as a page brings no new product).
+The whole site is TÜİK 08 (computers, tablets, phones, monitors, accessories): ``--all-categories``
+is accepted and changes nothing.
 
 Output: InflationItems/Datas/08_Communication/Casper/casper_YYYY-MM-DD.csv
 """
@@ -44,7 +47,7 @@ REQUEST_TIMEOUT = 30
 RETRY_COUNT = 4
 BACKOFF = 4  # seconds, multiplied by the attempt number
 PAGE_DELAY = (0.8, 1.6)  # random sleep between requests
-DEFAULT_MAX_PAGES = 5
+DEFAULT_MAX_PAGES = 1
 
 # (slug, label). Read from the site menu (2026-12-18).
 CATEGORIES = [
@@ -75,7 +78,10 @@ SITE_CODES = {
     "oyuncu-monitoru": tuik08.PERIPHERALS,
     "casper-nirvana-monitor": tuik08.PERIPHERALS,
 }
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+# Casper sells only its own computers / phones / monitors / accessories, so a name the rules do not know
+# ("Casper Nirvana M300", a mini PC) gives "0" and must not beat the site category: only an explicit
+# accessory / peripheral name does.
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 
 HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -182,6 +188,8 @@ def main():
                         help=f"?page=N tried per category, 0 = until nothing new (default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this slug, e.g. laptop-bilgisayar (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Whole site (same as the default: every Casper category is TÜİK 08)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
@@ -190,6 +198,8 @@ def main():
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
+    fetch_html(session, BASE_URL + "/")  # home page first
+    time.sleep(random.uniform(*PAGE_DELAY))
 
     rows, seen, failed, skipped = [], set(), [], 0
     for slug, label in categories:

@@ -56,7 +56,7 @@ TYPE_CODES = [
 ]
 # product_type values outside division 08 (books, small home appliances, vehicles).
 SKIP_TYPES = {"kitap", "kahve makinesi", "supurge", "fan", "araba", "scooter"}
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 
 HEADERS = {
     "Accept": "application/json, text/plain, */*",
@@ -81,7 +81,13 @@ def fetch_page(session, page):
     url = f"{BASE_URL}/products.json"
     for attempt in range(1, RETRY_COUNT + 1):
         try:
-            r = session.get(url, params={"limit": PAGE_SIZE, "page": page}, timeout=REQUEST_TIMEOUT)
+            r = session.get(url, params={"limit": PAGE_SIZE, "page": page},
+                            headers={"Referer": BASE_URL + "/"}, timeout=REQUEST_TIMEOUT)
+            if r.status_code == 429:
+                # Shopify answered 429 to products.json without a prior home-page visit (2026-12-18);
+                # do not retry into a rate limit.
+                log.error("page %d: HTTP 429 (rate limited), stopping", page)
+                return None
             r.raise_for_status()
             data = r.json()
             if not isinstance(data, dict) or "products" not in data:
@@ -142,11 +148,21 @@ def main():
     parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES,
                         help=f"Pages of {PAGE_SIZE} products, 0 = all (default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--all-types", action="store_true", help="Keep SKIP_TYPES products too")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Whole store: every product type (= --all-types) and no page cap")
     args = parser.parse_args()
+    if args.all_categories:
+        args.all_types, args.max_pages = True, 0
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
+    try:  # home page first (products.json alone got HTTP 429 on 2026-12-18)
+        session.get(BASE_URL + "/", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+                    timeout=REQUEST_TIMEOUT)
+        time.sleep(random.uniform(*PAGE_DELAY))
+    except Exception as e:
+        log.warning("home page failed: %s", e)
 
     rows, seen, skipped, failed = [], set(), 0, False
     page = 1

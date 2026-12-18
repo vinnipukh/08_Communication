@@ -44,6 +44,23 @@ GET https://www.epey.com/<kategori>/<N>/      N. sayfa
 - Tarayıcı oturumunda "Satıştakiler" filtresi açıktı (oturum çerezi); çerezsiz istekte satışta olmayan
   modeller de listelenebilir, bunlar fiyatsız olduğu için atlanır.
 
+### Canlı doğrulama (2026-12-18, curl_cffi, ev IP'si)
+
+- Satır regex'leri ham HTML'de doğrulandı. Çerezsiz istekte sayfa başına 24-36 satır (telefon 31, laptop 32),
+  fiyatlı ve fiyatsız modeller karışık (telefon sayfalarında ~%60-80 fiyatlı). Sayfa ~1,9-2,6 sn'de geliyor.
+- Listelenen varyant adın yanında `<span class="aile">2 TB</span>` olarak duruyor; ada eklenir
+  ("Apple iPhone 18 Pro Max 2 TB"). Her satır tek bir varyant (Epey modeli varyantlarıyla gruplar).
+- "N ... bulundu" sayacı her kategoride yok. Sayfa sayısı sayfalayıcıdaki son bağlantıdan okunur
+  (telefon: 83 sayfa); son sayfadan sonrası 1. sayfayı tekrar döndürür, scraper bunu görüp durur.
+- `--all-categories`: ana sayfa menüsündeki ~300 kategori (hesap, iletişim, fırsat, lise/üniversite
+  tercih sayfaları hariç), sayfa sınırı yok.
+- Boyut (2026-12-18): 29 teknoloji kategorisinde **3.003 liste sayfası ≈ 85.200 model satırı** (sayfa 1'lerin
+  sayfalayıcısından). Ürün site haritası (`/sitemap/urun.xml` → 22 dosya) **538.283 ürün adresi**, tercih
+  sayfaları hariç 513.651; laptop (55.449 → listede 8.800) ve telefon (4.874 → 2.573) dışında liste ≈ site haritası.
+  Tüm site listesi bu yüzden ≈ 460.000 satır ≈ 16.000 sayfa (tahmin).
+- 403/429 alınırsa scraper tekrar denemeden durur. robots.txt kategori sayfalarına izin veriyor; `ClaudeBot`,
+  `GPTBot` gibi eğitim tarayıcılarına tüm siteyi kapatıyor (bu scraper tarayıcı parmak iziyle, kullanıcı adına çalışır).
+
 ## Çalıştırma
 
 ```bash
@@ -51,9 +68,12 @@ pip install curl_cffi
 python InflationItems/Codes/08_Communication/Epey/epey_scraper.py --limit 100          # kısa deneme
 python InflationItems/Codes/08_Communication/Epey/epey_scraper.py                      # tam çalışma
 python InflationItems/Codes/08_Communication/Epey/epey_scraper.py --category akilli-telefonlar --max-pages 0
+python InflationItems/Codes/08_Communication/Epey/epey_scraper.py --all-categories     # tüm site
 ```
 
-Tam çalışma 29 kategori × en fazla 30 sayfa, istek başına ~1 sn bekleme ile yaklaşık 15-25 dakika sürer.
+Tam çalışma 29 kategori × en fazla 30 sayfa (~850 istek), istek başına ~2 sn cevap + ~1,2 sn bekleme ile
+yaklaşık 45 dakika sürer. Tüm teknoloji kategorileri (`--max-pages 0`) ~3.000 istek ≈ 2,7 saat;
+tüm site ~16.000 istek ≈ 14 saat (tek IP).
 
 ## Çıktı
 

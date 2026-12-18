@@ -1,25 +1,33 @@
 """
-Getmobil (getmobil.com) scraper: refurbished (yenilenmiş) phones, watches, computers and tablets.
+Getmobil (getmobil.com) scraper: refurbished (yenilenmiş) phones, watches, computers / tablets, and
+new accessories.
 
-Getmobil is a Next.js site whose JSON lives under ``/api/``, which robots.txt disallows, so this
-scraper does not call it. Category pages render the model cards on the server, so it parses them
-(HTML fallback):
+Getmobil is a Next.js (app router) site whose JSON lives under ``/api/``, which robots.txt disallows,
+so this scraper does not call it. The model cards themselves are rendered on the client, but every
+category page embeds the cards of that page as schema.org JSON-LD
+(``<script type="application/ld+json">`` with an ``@graph`` of ``Product`` / ``Brand`` / ``ProductGroup``):
 
-    GET /satin-al/<category>/?pageNumber=N        (1-based, 12 models per page)
+    GET /satin-al/<category>/?pageNumber=N        (1-based, 12 items per page)
 
-Card markup (checked 2026-12-18 in a browser on /satin-al/cep-telefonu/: "287 model", 12 cards per
-page): an ``<a href="/satin-al/cep-telefonu/<brand>/<model>/<slug>-<id>/">`` with an ``<h3>`` name
-("Yenilenmiş Apple iPhone 15 Pro Max") and two prices: "70.999 TL'den" (the lowest offer for the model,
-across sellers, conditions and storage sizes) and "12 x 5.916,58 TL" (instalments).
+Each ``Product`` has ``name`` ("Yenilenmiş Apple iPhone 15"), ``url`` (one variant,
+``.../<slug>-<id>/``), ``brand`` (@id of a ``Brand`` node) and, when in stock, ``offers`` =
+``AggregateOffer`` with ``lowPrice`` (the lowest offer of the model across sellers, conditions and
+storage sizes) and ``itemCondition`` (Refurbished / Used / New). A product without ``offers`` is out of
+stock and skipped. The page total comes from ``"totalCount":N`` in the Next.js flight data ("286 model",
+"14336 ürün"). Checked live 2026-12-18.
 
-One row per model card, so ``price`` is the model's lowest offer, not one fixed configuration.
-Getmobil is a marketplace (offers come from several vendors).
+Phones, watches and computers are one row per model (``price`` = the model's lowest offer, not one
+fixed configuration); accessories are one row per product. Getmobil is a marketplace.
+
+The site menu has exactly the four categories below, all TÜİK 08, so the default run is the whole
+site; ``--all-categories`` is accepted for the common CLI and changes nothing.
 
 Output: InflationItems/Datas/08_Communication/Getmobil/getmobil_YYYY-MM-DD.csv
 """
 
 import argparse
 import csv
+import json
 import logging
 import math
 import os
@@ -29,7 +37,6 @@ import sys
 import time
 from datetime import datetime
 
-from bs4 import BeautifulSoup
 from curl_cffi import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -41,9 +48,8 @@ RETRY_COUNT = 4
 BACKOFF = 4  # seconds, multiplied by the attempt number
 PAGE_DELAY = (0.8, 1.6)  # random sleep between requests
 PER_PAGE = 12
-DEFAULT_MAX_PAGES = 50  # 50 x 12 = 600 models per category
 
-# (path, label). Paths from the site menu (2026-12-18).
+# (path, label). The site's header menu (2026-12-18).
 CATEGORIES = [
     ("/satin-al/cep-telefonu/", "Cep Telefonu"),
     ("/satin-al/akilli-saat-ve-bileklik/akilli-saat/", "Akıllı Saat"),
@@ -52,22 +58,22 @@ CATEGORIES = [
 ]
 
 # Site category -> TÜİK code; the name rule wins when it says accessory / peripheral / not-in-basket.
-# "Aksesuar" is classified by name only.
+# "Aksesuar" is classified by name (and its sub-category in the URL) only.
 SITE_CODES = {
     "/satin-al/cep-telefonu/": tuik08.MOBILE_PHONE,
     "/satin-al/akilli-saat-ve-bileklik/akilli-saat/": tuik08.OTHER_DEVICES,
     "/satin-al/bilgisayar-tablet/": tuik08.COMPUTER,
 }
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
+
+CONDITIONS = {"RefurbishedCondition": "yenilenmiş", "UsedCondition": "yenilenmiş", "NewCondition": "sıfır"}
 
 HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
 }
 
-FIELDS = tuik08.COLUMNS + [
-    "category", "brand", "condition", "monthly_price", "months", "product_code", "url",
-]
+FIELDS = tuik08.COLUMNS + ["category", "site_category", "brand", "condition", "in_stock", "product_code", "url"]
 
 # Klasör yolu (önceki scraper'larla aynı mantık)
 current_script_path = os.path.abspath(__file__)
@@ -77,13 +83,8 @@ OUTPUT_FILE = os.path.join(data_dir, f"getmobil_{datetime.now().strftime('%Y-%m-
 
 log = logging.getLogger("getmobil")
 
-# product links end in "-<id>/", category and brand links do not
-_PRODUCT_HREF = re.compile(r"^(?:https://(?:www\.)?getmobil\.com)?/satin-al/(?:[^/?#]+/)+[^/?#]*-\d+/?$")
-_AMOUNT = r"(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:,\d{1,2})?)"
-_FROM_RX = re.compile(_AMOUNT + r"\s*TL\s*['’`]?\s*den", re.I)
-_INSTALMENT_RX = re.compile(r"(\d+)\s*[xX×]\s*" + _AMOUNT + r"\s*TL")
-_ANY_TL_RX = re.compile(_AMOUNT + r"\s*TL")
-_TOTAL_RX = re.compile(r"(\d[\d.]*)\s*model\b", re.I)
+LD_RE = re.compile(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', re.S)
+TOTAL_RE = re.compile(r'totalCount\\?"\s*:\s*(\d+)')
 
 
 def fetch_page(session, path, page):
@@ -95,6 +96,9 @@ def fetch_page(session, path, page):
             if r.status_code == 404:
                 log.warning("%s: 404, category path may have changed", path)
                 return None
+            if r.status_code == 429:
+                log.error("429 Too Many Requests, stopping")
+                sys.exit(2)
             r.raise_for_status()
             return r.text
         except Exception as e:  # curl_cffi errors, 5xx
@@ -103,33 +107,22 @@ def fetch_page(session, path, page):
     return None
 
 
-def tl(text):
-    """'70.999' -> 70999.0, '5.916,58' -> 5916.58"""
-    try:
-        return round(float(text.replace(".", "").replace(",", ".")), 2)
-    except (AttributeError, ValueError):
-        return None
-
-
 def parse(html):
-    """([(href, node), ...], total models or None); node is the largest element holding only that product."""
-    soup = BeautifulSoup(html, "lxml")
-    m = _TOTAL_RX.search(soup.get_text(" "))
-    total = int(m.group(1).replace(".", "")) if m else None
-    out, seen = [], set()
-    for a in soup.find_all("a", href=_PRODUCT_HREF):
-        href = a["href"]
-        if href in seen:
+    """([Product nodes], {brand @id: name}, total or None) from the page's JSON-LD."""
+    products, brands = [], {}
+    for block in LD_RE.findall(html):
+        try:
+            data = json.loads(block)
+        except ValueError:
             continue
-        seen.add(href)
-        node = a
-        while node.parent is not None and node.parent.name not in ("body", "html", "[document]"):
-            hrefs = {x["href"] for x in node.parent.find_all("a", href=_PRODUCT_HREF)}
-            if len(hrefs) > 1:
-                break
-            node = node.parent
-        out.append((href, node))
-    return out, total
+        for node in data.get("@graph", []) if isinstance(data, dict) else []:
+            kind = node.get("@type")
+            if kind == "Product":
+                products.append(node)
+            elif kind == "Brand":
+                brands[node.get("@id")] = node.get("name", "")
+    m = TOTAL_RE.search(html)
+    return products, brands, int(m.group(1)) if m else None
 
 
 def classify(name, hint, path):
@@ -139,50 +132,39 @@ def classify(name, hint, path):
     return tuik08.classify_any(name, hint)
 
 
-def to_row(href, node, label, path):
-    heading = node.find(["h3", "h2", "h4"])
-    name = " ".join((heading.get_text(" ") if heading else "").split())
-    if not name:
-        return None
-    text = " ".join(node.get_text(" ").replace("\xa0", " ").split())
-    m = _FROM_RX.search(text)
-    price = tl(m.group(1)) if m else None
-    monthly = months = None
-    im = _INSTALMENT_RX.search(text)
-    if im:
-        months, monthly = int(im.group(1)), tl(im.group(2))
-    if price is None:  # no "TL'den": first amount that is not the instalment
-        for am in _ANY_TL_RX.finditer(text):
-            if im and im.start() <= am.start() < im.end():
-                continue
-            price = tl(am.group(1))
-            break
-    rel = re.sub(r"^https://(?:www\.)?getmobil\.com", "", href.split("?")[0])
-    rel = rel[len(path):] if rel.startswith(path) else ""
-    segs = [s for s in rel.split("/") if s]
-    brand = segs[0] if len(segs) > 1 else ""  # <category>/<brand>/<model>/<slug>-<id>/
-    code = re.search(r"-(\d+)/?$", href)
-    low = name.lower()
-    condition = "yenilenmiş" if "yenilenmiş" in low or "yenilenmis" in low else ("sıfır" if "sıfır" in low else "")
-    return tuik08.with_category(
-        name, price, classify(name, label, path),
+def to_row(node, brands, label, path):
+    name = " ".join((node.get("name") or "").split())
+    offers = node.get("offers") or {}
+    try:
+        price = round(float(offers.get("lowPrice")), 2)
+    except (TypeError, ValueError):
+        price = None
+    url = node.get("url") or ""
+    rel = re.sub(r"^https://(?:www\.)?getmobil\.com", "", url)
+    site_cat = rel[len(path):].split("/")[0] if rel.startswith(path) else ""  # aksesuar/<sub>/..., cep-telefonu/<brand>/...
+    code = re.search(r"-(\d+)/?$", url)
+    hint = f"{label} {site_cat.replace('-', ' ')}"
+    return price, tuik08.with_category(
+        name, price, classify(name, hint, path),
         category=label,
-        brand=brand.replace("-", " ").title(),
-        condition=condition,
-        monthly_price=monthly,
-        months=months,
+        site_category=site_cat,
+        brand=brands.get((node.get("brand") or {}).get("@id"), ""),
+        condition=CONDITIONS.get(str(offers.get("itemCondition", "")).rsplit("/", 1)[-1], ""),
+        in_stock=str(offers.get("availability", "")).endswith("InStock"),
         product_code=code.group(1) if code else "",
-        url=(BASE_URL + href) if href.startswith("/") else href,
+        url=url,
     )
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Getmobil scraper")
+    parser = argparse.ArgumentParser(description="Getmobil scraper (JSON-LD on category pages)")
     parser.add_argument("--limit", type=int, default=0, help="Stop after roughly this many products (0 = no limit)")
-    parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES,
-                        help=f"Pages ({PER_PAGE} models each) per category, 0 = all (default {DEFAULT_MAX_PAGES})")
+    parser.add_argument("--max-pages", type=int, default=0,
+                        help=f"Pages ({PER_PAGE} items each) per category, 0 = all (default)")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this path, e.g. /satin-al/cep-telefonu/ (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Whole site (same as the default: the site has only the four 08 categories)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
@@ -191,8 +173,13 @@ def main():
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
+    try:
+        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)  # home page first
+    except Exception as e:
+        log.warning("home page: %s", e)
+    time.sleep(random.uniform(*PAGE_DELAY))
 
-    rows, seen, failed, no_price = [], set(), [], 0
+    rows, seen, failed, no_price, totals = [], set(), [], 0, {}
     for path, label in categories:
         page, pages = 1, None
         while pages is None or page <= pages:
@@ -200,28 +187,27 @@ def main():
             if html is None:
                 failed.append(f"{path} page {page}")
                 break
-            cards, total = parse(html)
+            products, brands, total = parse(html)
             if pages is None:
-                pages = math.ceil(total / PER_PAGE) if total else (args.max_pages or DEFAULT_MAX_PAGES)
+                totals[path] = total
+                pages = math.ceil(total / PER_PAGE) if total else 1
                 if args.max_pages:
                     pages = min(pages, args.max_pages)
-                log.info("%s: %s models, up to %d pages", path, total, pages)
+                log.info("%s: %s items, %d pages", path, total, pages)
             added = 0
-            for href, node in cards:
-                row = to_row(href, node, label, path)
-                if row is None:
-                    continue
+            for node in products:
+                price, row = to_row(node, brands, label, path)
                 key = row["product_code"] or row["url"]
-                if key in seen:
+                if not row["product_name"] or key in seen:
                     continue
-                if row["price"] is None:
+                if price is None:
                     no_price += 1
                     continue
                 seen.add(key)
                 rows.append(row)
                 added += 1
-            log.info("%s page %d: %d cards, %d new (total %d)", path, page, len(cards), added, len(rows))
-            if not cards or not added:
+            log.info("%s page %d/%d: %d items, %d new (total %d)", path, page, pages, len(products), added, len(rows))
+            if not products:
                 break
             if args.limit and len(rows) >= args.limit:
                 break
@@ -232,10 +218,11 @@ def main():
             break
         time.sleep(random.uniform(*PAGE_DELAY))
 
+    log.info("site counters: %s", ", ".join(f"{k}={v}" for k, v in totals.items()))
     if failed:
         log.warning("failed requests: %s", ", ".join(failed))
     if no_price:
-        log.warning("%d cards had no price and were skipped", no_price)
+        log.info("%d out-of-stock items (no price) skipped", no_price)
     if not rows:
         log.error("No products collected.")
         sys.exit(1)
@@ -246,7 +233,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
-    log.info("Saved %d models to %s", len(rows), OUTPUT_FILE)
+    log.info("Saved %d rows to %s", len(rows), OUTPUT_FILE)
 
 
 if __name__ == "__main__":

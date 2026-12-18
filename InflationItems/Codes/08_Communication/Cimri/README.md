@@ -2,6 +2,15 @@
 
 Fiyat karşılaştırma sitesi: her ürün için sitede görünen **en düşük fiyat** ve **teklif (fiyat) sayısı** kaydedilir.
 
+> **Durum 2026-12-18: ENGELLİ.** Ev IP'sinden `curl_cffi` (Chrome) ile ana sayfa 200 dönüyor ama her kategori
+> sayfası (`/cep-telefonlari`) ve `/sitemap.xml` HTTP 403 + Cloudflare JS doğrulaması ("Güvenlik doğrulaması |
+> Cimri", "Enable JavaScript and cookies to continue") veriyor. Doğrulama çözülmüyor; scraper bu sayfayı görünce
+> tekrar denemeden durur (çıkış kodu 1, dosya yazılmaz). Gömülü JSON anahtarları bu yüzden hâlâ doğrulanmadı.
+>
+> Açık kalan yol sadece site haritası: `/sitemaps/sitemap.xml` → `product.xml` (59 dosya × 50.000):
+> **2.900.927 ürün adresi** (kitaplar dahil tüm site; fiyat yok), `category.xml` 4.706 kategori.
+> Ürün sayfaları da aynı korumanın arkasında olduğu için bu adreslerden fiyat okunamıyor.
+
 ## TÜİK 08 kalemleri
 
 | Kalem | Ürün var mı | Kaynak (sitedeki kategori, 2026-12-18) |
@@ -52,6 +61,7 @@ pip install curl_cffi
 python InflationItems/Codes/08_Communication/Cimri/cimri_scraper.py --limit 100          # kısa deneme
 python InflationItems/Codes/08_Communication/Cimri/cimri_scraper.py                      # tam çalışma
 python InflationItems/Codes/08_Communication/Cimri/cimri_scraper.py --category cep-telefonlari --max-pages 5
+python InflationItems/Codes/08_Communication/Cimri/cimri_scraper.py --all-categories     # category.xml'deki 4.706 kategori
 ```
 
 Tam çalışma 22 kategori × en fazla 50 sayfa, istek başına ~1 sn bekleme ile yaklaşık 20-30 dakika sürer.

@@ -46,7 +46,32 @@ case "$NAME" in
   rec_shops)  TIMEOUT=240m; CMD=("$PY" -u "$RECREATION/run_group.py" shops) ;;
   # D&R stops itself at 285 min and writes what it has, before the hard 300 min timeout kills it
   rec_dr)     TIMEOUT=300m; CMD=("$PY" -u "$RECREATION/DR/dr_scraper.py" --max-minutes 285) ;;
-  *) echo "usage: $0 {samsung|huawei|xiaomi|pozitif|beymen|dr|vatan|pttavm|n11|telecom|internet|streaming|repair|naturalgas|iski|rec_small|rec_medium|rec_shops|rec_dr}"; exit 2 ;;
+  # Tech retail (curl_cffi, no browser; added 2026-12-18, not in crontab yet). Default = TÜİK 08 categories;
+  # run the script by hand with --all-categories for the whole store. Cimri (Cloudflare challenge) and
+  # Easycep (store empty) are not listed. Gürgençler/Teknobiyotik honour robots.txt Crawl-delay (10 s / 5 s).
+  teknosa)        TIMEOUT=120m; CMD=("$PY" -u "$CODES/Teknosa/teknosa_scraper.py") ;;
+  reeder)         TIMEOUT=10m;  CMD=("$PY" -u "$CODES/Reeder/reeder_scraper.py") ;;
+  appletr)        TIMEOUT=30m;  CMD=("$PY" -u "$CODES/AppleTR/appletr_scraper.py") ;;
+  epey)           TIMEOUT=180m; CMD=("$PY" -u "$CODES/Epey/epey_scraper.py") ;;
+  itopya)         TIMEOUT=45m;  CMD=("$PY" -u "$CODES/Itopya/itopya_scraper.py") ;;
+  incehesap)      TIMEOUT=45m;  CMD=("$PY" -u "$CODES/Incehesap/incehesap_scraper.py") ;;
+  troy)           TIMEOUT=30m;  CMD=("$PY" -u "$CODES/Troy/troy_scraper.py") ;;
+  arcelik)        TIMEOUT=20m;  CMD=("$PY" -u "$CODES/Arcelik/arcelik_scraper.py") ;;
+  beko)           TIMEOUT=20m;  CMD=("$PY" -u "$CODES/Beko/beko_scraper.py") ;;
+  casper)         TIMEOUT=10m;  CMD=("$PY" -u "$CODES/Casper/casper_scraper.py") ;;
+  getmobil)       TIMEOUT=60m;  CMD=("$PY" -u "$CODES/Getmobil/getmobil_scraper.py") ;;
+  ttemagaza)      TIMEOUT=10m;  CMD=("$PY" -u "$CODES/TurkTelekomEmagaza/turktelekom_emagaza_scraper.py") ;;
+  akakce)         TIMEOUT=240m; CMD=("$PY" -u "$CODES/Akakce/akakce_scraper.py") ;;
+  sinerji)        TIMEOUT=20m;  CMD=("$PY" -u "$CODES/Sinerji/sinerji_scraper.py") ;;
+  gaminggentr)    TIMEOUT=20m;  CMD=("$PY" -u "$CODES/GamingGenTr/gaminggentr_scraper.py") ;;
+  turkcellpasaj)  TIMEOUT=20m;  CMD=("$PY" -u "$CODES/TurkcellPasaj/turkcellpasaj_scraper.py") ;;
+  vodafonemagaza) TIMEOUT=45m;  CMD=("$PY" -u "$CODES/VodafoneMagaza/vodafonemagaza_scraper.py") ;;
+  monster)        TIMEOUT=10m;  CMD=("$PY" -u "$CODES/MonsterNotebook/monsternotebook_scraper.py") ;;
+  vestel)         TIMEOUT=20m;  CMD=("$PY" -u "$CODES/Vestel/vestel_scraper.py") ;;
+  gurgencler)     TIMEOUT=60m;  CMD=("$PY" -u "$CODES/Gurgencler/gurgencler_scraper.py") ;;
+  gamegaraj)      TIMEOUT=20m;  CMD=("$PY" -u "$CODES/Gamegaraj/gamegaraj_scraper.py") ;;
+  teknobiyotik)   TIMEOUT=45m;  CMD=("$PY" -u "$CODES/Teknobiyotik/teknobiyotik_scraper.py") ;;
+  *) echo "usage: $0 {samsung|huawei|xiaomi|pozitif|beymen|dr|vatan|pttavm|n11|telecom|internet|streaming|repair|naturalgas|iski|rec_small|rec_medium|rec_shops|rec_dr|teknosa|reeder|appletr|epey|itopya|incehesap|troy|arcelik|beko|casper|getmobil|ttemagaza|akakce|sinerji|gaminggentr|turkcellpasaj|vodafonemagaza|monster|vestel|gurgencler|gamegaraj|teknobiyotik}"; exit 2 ;;
 esac
 
 cd "$ROOT" || exit 1

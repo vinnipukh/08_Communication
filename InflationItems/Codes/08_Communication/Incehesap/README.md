@@ -35,19 +35,29 @@ GET https://www.incehesap.com/<slug>-fiyatlari/sayfa-N/    N. sayfa
 ```
 
 Sayfa "... kategorisindeki N adet ürün listelenmektedir." der ve diğer sayfalara `sayfa-N/` bağlantısı
-verir; scraper en büyük `sayfa-N` numarasına kadar (en fazla `--max-pages`, varsayılan 50) gezer.
-İstekler `curl_cffi` ile Chrome parmak iziyle atılır (site Cloudflare arkasında).
+verir (sayfa başına 18 ürün); scraper görünen en büyük `sayfa-N` numarasına kadar (her sayfada
+güncellenir, en fazla `--max-pages`, varsayılan 50) gezer. İstekler `curl_cffi` ile Chrome parmak iziyle
+atılır (site Cloudflare arkasında; 2026-12-18'de ev IP'sinden ~120 istekte hiç doğrulama / 403 / 429
+görülmedi, sayfa başına ~0,5-1 sn).
 
-- `price` kartın JSON'undaki fiyat (yoksa karttaki "98.999 TL" metni).
-- Kategori sayfalarında yan widget'lar ("Bu Haftanın En Çok Satanları") başka kategorilerden ürün
-  gösterebiliyor. Ürünler `product_code` (ürün id) ile tekilleştirilir; `category` ürünün ilk görüldüğü
-  sayfa, `incehesap_category` kartın kendi JSON'undaki kategori.
+- Sadece `#product-grid` altındaki kartlar okunur. Sayfada ayrıca "çok satanlar" kaydırıcısı ve yan
+  listeler var (2026-12-18 canlı denemede bir sayfada 66 `data-product` kartı vardı, 18'i kategoriye ait).
+- `price` kartın JSON'undaki fiyat (yoksa karttaki "98.999 TL" metni). Stokta olmayan ürünlerin
+  JSON'unda `"price": 0` var ve fiyat görünmüyor; bu kartlar CSV'ye yazılmaz.
+- Ürünler `product_code` (ürün id) ile tekilleştirilir; `category` ürünün ilk görüldüğü sayfa,
+  `incehesap_category` kartın kendi JSON'undaki kategori.
 - `sub_category_number`: `tuik08.classify_any(ürün adı, JSON kategorisi + sayfa kategorisi)`.
 - `in_stock`: kartta "Tükendi" / "Stokta yok" yazıyorsa `False`.
+- `--all-categories`: `/sitemap/categories.php` içindeki tüm kategoriler (2026-12-18'de 103 kategori;
+  `gaming-*`, `en-ucuz-*`, `pc-hocasi-*` filtre görünümleri hariç). Ana kategoriler (`aksesuar`,
+  `network-urunleri`, ...) ürün sayacı göstermiyor, ürünleri alt kategorilerden gelir.
+
+Site büyüklüğü (2026-12-18): kategori sayaçlarının toplamı 6.231 ürün (tüm site, `--all-categories
+--max-pages 1` ile okundu; TÜİK 08 dışı küçük ev aletleri, güvenlik kamerası, UPS vb. dahil). Ürün
+sitemap'i (`/sitemap/products.php?page=1..4`) 17.468 URL listeliyor, buna satıştan kalkmış ürünler de dahil.
 
 Not: robots.txt sadece `/uye/*` ve `/ajax/*` yollarını yasaklıyor; kategori sayfaları serbest. Kart
-öznitelik adları (2026-12-18) sitenin açık kaynak scraper'larından alındı; tarayıcıda sayfalama ve ürün
-sayısı doğrulandı. Öznitelikler değişirse scraper karttaki "TL" metnine düşer.
+öznitelikleri değişirse scraper karttaki "TL" metnine düşer.
 
 ## Çalıştırma
 
@@ -56,7 +66,10 @@ pip install curl_cffi beautifulsoup4 lxml
 python InflationItems/Codes/08_Communication/Incehesap/incehesap_scraper.py --limit 100          # kısa deneme
 python InflationItems/Codes/08_Communication/Incehesap/incehesap_scraper.py                      # tam çalışma
 python InflationItems/Codes/08_Communication/Incehesap/incehesap_scraper.py --category notebook-fiyatlari --max-pages 0
+python InflationItems/Codes/08_Communication/Incehesap/incehesap_scraper.py --all-categories --max-pages 0   # tüm site
 ```
+
+Tüm site yaklaşık 6.200 ürün / 18 = ~350 sayfa isteği; istek arası ~1,2 sn beklemeyle ~12-15 dakika.
 
 ## Çıktı
 

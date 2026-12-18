@@ -37,6 +37,10 @@ durulur. İstekler `curl_cffi` ile Chrome parmak iziyle atılır.
   `in_stock` = `available`, `product_code` = SKU.
 - `sub_category_number`: `product_type` bir cihaz türüyse (`TYPE_CODES`) o kod, isim kuralı aksesuar /
   çevre birimi / sepet dışı derse o kazanır. Diğer türler isimle sınıflanır.
+- Önce ana sayfa ziyaret edilir: 2026-12-18'de ana sayfasız doğrudan `products.json` isteği HTTP 429 aldı,
+  ana sayfadan sonra 200 döndü. 429 gelirse scraper tekrar denemeden durur.
+- `--all-categories`: tüm mağaza (`--all-types` + sayfa sınırı yok). 2026-12-18: **277 ürün / 277 varyant**
+  (2 istek: 250 + 27), istek ~0,3 sn.
 
 Not: reeder.com.tr/robots.txt `/products.json` uç noktasını yasaklamıyor (sepet, ödeme ve `/recommendations/products`
 gibi uçlar yasak). Mağaza Reeder'in kendi ürünleri dışında Apple, Sony gibi markaları ve kitap da satıyor.
@@ -47,6 +51,7 @@ gibi uçlar yasak). Mağaza Reeder'in kendi ürünleri dışında Apple, Sony gi
 pip install curl_cffi
 python InflationItems/Codes/08_Communication/Reeder/reeder_scraper.py --limit 100   # kısa deneme
 python InflationItems/Codes/08_Communication/Reeder/reeder_scraper.py               # tam çalışma
+python InflationItems/Codes/08_Communication/Reeder/reeder_scraper.py --all-categories   # tüm mağaza
 ```
 
 Tam çalışma birkaç sayfa (250 ürün / sayfa) ve birkaç saniye sürer.

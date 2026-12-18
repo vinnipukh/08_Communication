@@ -40,6 +40,10 @@ ile Chrome parmak iziyle atılır (site Cloudflare arkasında, pasif `__cf_bm` �
 - `sub_category_number`: cihaz kategorilerinde Teknosa'nın kendi kategorisi (`SITE_CODES`), isim kuralı
   aksesuar / çevre birimi / sepet dışı derse o kazanır. Aksesuar kategorileri sadece isimle sınıflanır.
 - Aynı ürün birden fazla kategoride çıkarsa ilk görüldüğü yerde tutulur (`product_code` ile).
+- `--all-categories`: sitenin tamamı. Boş site araması
+  `GET /search/results?q=%3Arelevance&text=&page=N` bütün ürünleri listeler (2026-12-18: **369.910 ürün**,
+  18.496 sayfa × 20; son sayfalar da normal cevap veriyor). `category` bu modda `categoryNameStructure`'ın
+  üst seviyesi (ör. "Bilgisayar & Tablet"). Arama isteği kategori isteğinden yavaş (~2,5-3,5 sn vs ~0,9 sn).
 
 Not: teknosa.com/robots.txt `*s=*` içeren adresleri yasaklıyor; `/results?s=...` uç noktası bu kurala
 giriyor (repo `docs/site-analysis/recreation/README.md` bu uç noktayı zaten belgeliyor).
@@ -51,9 +55,14 @@ pip install curl_cffi
 python InflationItems/Codes/08_Communication/Teknosa/teknosa_scraper.py --limit 100          # kısa deneme
 python InflationItems/Codes/08_Communication/Teknosa/teknosa_scraper.py                      # tam çalışma
 python InflationItems/Codes/08_Communication/Teknosa/teknosa_scraper.py --category cep-telefonu-c-100001 --max-pages 0
+python InflationItems/Codes/08_Communication/Teknosa/teknosa_scraper.py --all-categories   # tüm site (sayfa sınırı yok)
 ```
 
 Tam çalışma 26 kategori × en fazla 100 sayfa, istek başına ~1 sn bekleme ile yaklaşık 30-45 dakika sürer.
+Tüm site 18.496 istek × (~3 sn cevap + ~1,2 sn bekleme) ≈ 21-22 saat (tek IP, tek bağlantı).
+
+Canlı deneme 2026-12-18: `--limit 100` 100 satır (Cep Telefonu), `--all-categories --limit 100` 100 satır
+(10 üst kategori); 403/429/challenge görülmedi.
 
 ## Çıktı
 

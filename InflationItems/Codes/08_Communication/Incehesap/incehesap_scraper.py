@@ -15,9 +15,13 @@ The page says "... kategorisindeki <n> adet ürün listelenmektedir." and links 
 ``sayfa-N/``. (checked 2026-12-18 in a browser: notebook-fiyatlari has 126 products, sayfa-4 lists
 other notebooks than page 1; card attribute names from open-source scrapers of the site.)
 
-Category pages also carry side widgets ("Bu Haftanın En Çok Satanları"), so a card can belong to
-another category; products are deduplicated by id and classified by their own name and the JSON
-category, not by the page they were found on.
+Category pages also carry side widgets ("Bu Haftanın En Çok Satanları", swipers) with other products;
+only the cards directly under ``#product-grid`` (18 per page) are read (live-checked 2026-12-18 from a
+Turkish home IP with curl_cffi: no challenge, ~0.5 s per page). Out-of-stock cards carry ``"price": 0``
+and are skipped. Products are deduplicated by id and classified by their own name and the JSON category.
+``--all-categories`` walks every category in ``/sitemap/categories.php`` (minus the gaming-* / en-ucuz-*
+filtered views); the product sitemaps (``/sitemap/products.php?page=1..4``) listed 17,468 product URLs
+on 2026-12-18, which includes out-of-stock and delisted products.
 
 The site sits behind Cloudflare; curl_cffi with a Chrome fingerprint is used.
 
@@ -133,6 +137,9 @@ _TOTAL_RX = re.compile(r"([\d.]+)\s*adet ürün")
 _PAGE_RX = re.compile(r"/sayfa-(\d+)/")
 _ID_RX = re.compile(r"-fiyati-(\d+)/?$")
 _PRICE_RX = re.compile(r"(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?\s*(?:TL|₺)")
+CATEGORY_SITEMAP = BASE_URL + "/sitemap/categories.php"
+_CAT_RX = re.compile(r"<loc>https://www\.incehesap\.com/([^/<]+-fiyatlari)/?</loc>")
+_FILTERED_VIEWS = ("gaming-", "en-ucuz-", "pc-hocasi-")
 
 
 def fetch_page(session, slug, page):
@@ -191,7 +198,9 @@ def parse_page(html):
     m = _TOTAL_RX.search(text)
     total = int(m.group(1).replace(".", "")) if m else None
     last = max([int(p) for a in soup.find_all("a", href=True) for p in _PAGE_RX.findall(a["href"])] or [1])
-    return soup.select("[data-product]"), total, last
+    # Only the category's own grid; the page also carries swiper / best-seller widgets with other products.
+    cards = soup.select("#product-grid > [data-product]") or soup.select("div.product[data-product]")
+    return cards, total, last
 
 
 def to_row(card, label):
@@ -227,6 +236,16 @@ def to_row(card, label):
     )
 
 
+def all_categories(session):
+    """Every category in the site's category sitemap, minus the filtered views (gaming-*, en-ucuz-*)."""
+    r = session.get(CATEGORY_SITEMAP, timeout=REQUEST_TIMEOUT)
+    r.raise_for_status()
+    known = dict(CATEGORIES)
+    slugs = [s for s in dict.fromkeys(_CAT_RX.findall(r.text))
+             if not s.lower().startswith(_FILTERED_VIEWS)]
+    return [(s, known.get(s, s.rsplit("-fiyatlari", 1)[0].replace("-", " ").title())) for s in slugs]
+
+
 def main():
     parser = argparse.ArgumentParser(description="İncehesap scraper")
     parser.add_argument("--limit", type=int, default=0, help="Stop after roughly this many products (0 = no limit)")
@@ -234,11 +253,10 @@ def main():
                         help=f"Pages per category, 0 = all (default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this slug, e.g. notebook-fiyatlari (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Every category of the site (category sitemap), not only TÜİK 08")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
-
-    categories = [c for c in CATEGORIES if not args.category or c[0] in args.category]
-    categories += [(s, s) for s in args.category if s not in {c[0] for c in CATEGORIES}]
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
@@ -246,6 +264,13 @@ def main():
         session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
     except Exception as e:
         log.warning("home page failed: %s", e)
+
+    base = all_categories(session) if args.all_categories else CATEGORIES
+    if args.all_categories:
+        log.info("category sitemap: %d categories", len(base))
+    categories = [c for c in base if not args.category or c[0] in args.category]
+    categories += [(s, s) for s in args.category if s not in {c[0] for c in base}]
+    listed = 0  # sum of the "<n> adet ürün" counters (parent categories overlap their children)
 
     rows, seen, failed = [], set(), []
     for slug, label in categories:
@@ -262,12 +287,14 @@ def main():
             cards, total, last = parse_page(html)
             last_page = max(last_page, last)
             if page == 1:
+                listed += total or 0
                 log.info("%s: %s products, %d pages", slug, total, last_page)
             added = 0
             for card in cards:
                 row = to_row(card, label)
                 key = row["product_code"] or row["url"]
-                if not key or key in seen or not row["product_name"] or row["price"] is None:
+                # out-of-stock cards carry "price": 0 and no visible price; nothing to record
+                if not key or key in seen or not row["product_name"] or not row["price"]:
                     continue
                 seen.add(key)
                 rows.append(row)
@@ -284,6 +311,7 @@ def main():
             break
         time.sleep(random.uniform(*PAGE_DELAY))
 
+    log.info("category counters add up to %d products", listed)
     if failed:
         log.warning("failed requests: %s", ", ".join(failed))
     if not rows:

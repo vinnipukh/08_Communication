@@ -35,12 +35,19 @@ tek bir `?pg=ceil(N/20)` sayfasını çeker (`--max-pages` ile sınırlı, varsa
 İstekler `curl_cffi` ile Chrome parmak iziyle atılır.
 
 - Kart yapısı: `div.product[data-urun-id]`, ad `h2.truncate-text a.title`, fiyat `.product-price strong`,
-  sepet fiyatı `.product-price-warning` ("Sepette 11.499,00 TL").
+  sepet fiyatı `.product-price-warning` ("Sepette 11.499,00 TL"). 2026-12-18'de ev IP'sinden canlı
+  doğrulandı (doğrulama / 403 / 429 yok, küçük sayfa ~0,3 sn).
+- Stokta olmayan ürünlerin kartında fiyat yok; site bunları listenin sonuna koyuyor (ör. notebook'ta
+  315 üründen ilk 45'i fiyatlı). Fiyatsız kartlar CSV'ye yazılmaz.
+- `brand` ürün adının ilk kelimesi (kartta sadece logo resmi var).
+- `--all-categories`: `/xml/itopya_categories_0.xml` içindeki tüm yaprak kategoriler (`_k<id>`, 2026-12-18'de
+  110 kategori; konsol, oyun, koltuk, küçük ev aletleri dahil).
 - `price` kartta görünen fiyat, `basket_price` kampanyalı üründe sepette uygulanan fiyat (varsa),
   `regular_price` üstü çizili liste fiyatı (yoksa `price`).
-- `brand` marka logosunun dosya adından okunur, boş kalabilir.
 - `sub_category_number`: cihaz kategorilerinde İtopya'nın kendi kategorisi (`SITE_CODES`), isim kuralı
   aksesuar / çevre birimi / sepet dışı derse o kazanır (ör. "Notebook" altındaki MSI Claw el konsolu).
+  Bilgisayar kategorilerinde "çevre birimi" kazanmaz: hazır sistemlerin adı parça listesi içerir
+  ("... RTX 5070 ... 1TB SSD").
   Aksesuar kategorileri sadece isimle sınıflanır.
 - Aynı ürün birden fazla kategoride çıkarsa ilk görüldüğü yerde tutulur (`product_code` = `data-urun-id`).
 
@@ -55,10 +62,12 @@ pip install curl_cffi beautifulsoup4 lxml
 python InflationItems/Codes/08_Communication/Itopya/itopya_scraper.py --limit 100          # kısa deneme
 python InflationItems/Codes/08_Communication/Itopya/itopya_scraper.py                      # tam çalışma
 python InflationItems/Codes/08_Communication/Itopya/itopya_scraper.py --category notebook_k14 --max-pages 0
+python InflationItems/Codes/08_Communication/Itopya/itopya_scraper.py --all-categories --max-pages 0   # tüm site
 ```
 
 Tam çalışma 61 kategori × 2 istek (~1 sn bekleme) ile birkaç dakika sürer; büyük kategorilerde tek sayfa
-birkaç MB olabilir.
+birkaç MB olabilir. Tüm site (`--all-categories`) 110 kategori × 2 istek = ~220 istek. Ürün sitemap'i
+(`/xml/itopya_products_0..7.xml`) 2026-12-18'de 6.975 ürün URL'si listeliyordu (stokta olmayanlar dahil).
 
 ## Çıktı
 

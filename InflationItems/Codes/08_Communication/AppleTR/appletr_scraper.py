@@ -53,7 +53,7 @@ REQUEST_TIMEOUT = 30
 RETRY_COUNT = 4
 BACKOFF = 4  # seconds, multiplied by the attempt number
 PAGE_DELAY = (0.8, 1.6)  # random sleep between requests
-BATCH = 10  # parts per product-price call
+BATCH = 50  # parts per product-price call (60 tested OK on 2026-12-18)
 DEFAULT_MAX_PAGES = 60  # store pages read to collect part numbers
 
 # (path under /tr/shop, family label). Buy pages are expanded into their model pages.
@@ -63,23 +63,40 @@ BUY_PAGES = [
     ("buy-mac", "Mac"),
     ("buy-watch", "Apple Watch"),
 ]
+# AirPods, HomePod, Apple TV and AirTag have no buy-<x> index page (404 on 2026-12-18); their
+# model pages (e.g. buy-airpods/airpods-pro-3, buy-tv/apple-tv-4k) are linked from the accessory
+# pages, so every /tr/shop/buy-<x>/<model> link seen on a read page is read as well.
+BUY_FAMILIES = {"buy-iphone": "iPhone", "buy-ipad": "iPad", "buy-mac": "Mac", "buy-watch": "Apple Watch",
+                "buy-airpods": "AirPods", "buy-homepod": "HomePod", "buy-tv": "Apple TV", "buy-airtag": "AirTag"}
+BUY_LINK_RE = re.compile(r'/tr/shop/((buy-[a-z]+)/[a-z0-9-]+)')
 ACCESSORY_PAGES = [
     ("accessories/all", "Aksesuar"),
     ("iphone/accessories", "iPhone Aksesuarları"),
     ("ipad/accessories", "iPad Aksesuarları"),
     ("mac/accessories", "Mac Aksesuarları"),
+    ("watch/accessories", "Apple Watch Aksesuarları"),
     ("watch/bands", "Apple Watch Kordonları"),
+    ("airpods/accessories", "AirPods Aksesuarları"),
+    ("airtag/accessories", "AirTag Aksesuarları"),
+    ("beats/accessories", "Beats"),
+    ("home/accessories", "Ev Aksesuarları"),
     ("accessories/all/headphones-speakers", "Kulaklık ve Hoparlör"),
-    ("tv-home", "TV ve Ev"),
 ]
+# --all-categories: every accessory sub-page linked from the pages above (e.g.
+# accessories/all/cases-protection, ipad/accessories/keyboards) is read too.
+SUBPAGE_RE = re.compile(r'/tr/shop/((?:accessories/all|[a-z-]+/accessories)/[a-z0-9-]+(?:/[a-z0-9-]+)?)["?#]')
 
 FAMILY_CODES = {
     "iPhone": tuik08.MOBILE_PHONE,
     "iPad": tuik08.COMPUTER,
     "Mac": tuik08.COMPUTER,
     "Apple Watch": tuik08.OTHER_DEVICES,
+    "AirPods": tuik08.AUDIO_VIDEO,
+    "HomePod": tuik08.AUDIO_VIDEO,
+    "Apple TV": tuik08.AUDIO_VIDEO,
+    "AirTag": tuik08.OTHER_DEVICES,
 }
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 
 HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -143,8 +160,13 @@ def main():
     parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES,
                         help=f"Store pages read to collect part numbers, 0 = all (default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--category", action="append", default=[],
-                        help="Only this family: iPhone, iPad, Mac, Apple Watch, Aksesuar (repeatable)")
+                        help="Only this family: iPhone, iPad, Mac, Apple Watch, AirPods, HomePod, Apple TV, "
+                             "AirTag, Aksesuar (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Whole store: also every accessory sub-page, no page cap")
     args = parser.parse_args()
+    if args.all_categories and "--max-pages" not in sys.argv:
+        args.max_pages = 0
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
     wanted = {c.lower() for c in args.category}
@@ -153,6 +175,10 @@ def main():
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
+    try:  # home page first, like a visitor
+        session.get(SHOP + "/", timeout=REQUEST_TIMEOUT)
+    except Exception as e:
+        log.warning("home page failed: %s", e)
 
     # 1. store pages -> part numbers
     pages_read, parts, failed = 0, {}, []
@@ -173,15 +199,39 @@ def main():
         log.info("%s: %d new part numbers (total %d)", url, len(parts) - before, len(parts))
         return text
 
-    for path, family in buy_pages:
+    buy_links = set()  # (path, buy-<x>) of every buy model page linked from a page read
+
+    def read_collect(path, family):
         text = read(path, family)
+        if text is not None:
+            buy_links.update(BUY_LINK_RE.findall(text))
+        return text
+
+    read_models = set()
+    for path, family in buy_pages:
+        text = read_collect(path, family)
         if text is None:
             continue
         models = sorted(set(re.findall(rf'/tr/shop/{re.escape(path)}/([a-z0-9-]+)', text)))
         log.info("%s: %d model pages", path, len(models))
         for model in models:
-            read(f"{path}/{model}", family)
+            read_models.add(f"{path}/{model}")
+            read_collect(f"{path}/{model}", family)
+    done = {p for p, _ in acc_pages}
     for path, family in acc_pages:
+        text = read_collect(path, family)
+        if text is None or not args.all_categories:
+            continue
+        for sub in sorted(set(SUBPAGE_RE.findall(text)) - done):
+            done.add(sub)
+            read_collect(sub, family)
+    for path, buy in sorted(buy_links):  # AirPods / HomePod / Apple TV / AirTag model pages
+        family = BUY_FAMILIES.get(buy)
+        if path in read_models or not family or path.endswith("carrier-offers"):
+            continue
+        if wanted and family.lower() not in wanted:
+            continue
+        read_models.add(path)
         read(path, family)
 
     if not parts:
@@ -201,7 +251,8 @@ def main():
             if not isinstance(item, dict) or item.get("type") != "PART" or part in seen:
                 continue
             price = (item.get("price") or {}).get("value")
-            name = (item.get("name") or "").strip()
+            # Apple writes "15 inç MacBook Air" with no-break spaces / hyphens
+            name = " ".join((item.get("name") or "").replace("‑", "-").split())
             if price is None or not name:
                 continue
             seen.add(part)

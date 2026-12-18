@@ -7,10 +7,10 @@
 | Cep telefonu | ✅ | iPhone (`/apple-iphone`) |
 | Bilgisayar | ✅ | Mac (`/apple-mac`), iPad (`/ipad-tum-modeller`) |
 | Bilgisayar çevre birimleri | ✅ | Studio Display / Pro Display (Mac altında), Magic Keyboard / Mouse / Trackpad (isimle) |
-| Ses ve görüntü ekipmanı | ✅ | Müzik (`/muzik`, AirPods vb.), TV & Ev (`/apple-tv-ve-ses`, Apple TV, HomePod) |
+| Ses ve görüntü ekipmanı | ✅ | Müzik (`/muzik`, AirPods vb.), Kulaklık ve Hoparlör (`/aksesuarlar/kulaklik-hoparlor`) |
 | Televizyon | — | |
-| Diğer iletişim cihazları | ✅ | Apple Watch (`/apple-watch-akilli-saat`), AirTag (isimle) |
-| Bilgi ve iletişim aksesuarları | ✅ | Aksesuarlar (`/aksesuarlar`): kılıf, kablo, adaptör, Apple Pencil vb. |
+| Diğer iletişim cihazları | ✅ | Apple Watch (`/apple-watch-akilli-saat`), AirTag (`/aksesuarlar/airtag`) |
+| Bilgi ve iletişim aksesuarları | ✅ | `/aksesuarlar/{iphone,ipad,mac,watch}-aksesuarlari`: kılıf, kablo, adaptör, Apple Pencil vb. |
 | Cep telefonu hizmet ücreti | — | |
 | İnternet hizmet ücreti | — | |
 | Bilgi ve iletişim ekipmanı bakım / onarım ücreti | — | (Teknik servis sayfası fiyat listesi değil) |
@@ -50,6 +50,17 @@ Not: troyestore.com/robots.txt kategori sayfalarını ve `p` parametresini yasak
 `?st`, `?o=`, `?k=`, `?id=`, `/urun/`, `/search/`, `/Category/`, `/kategori/` gibi yollar yasak;
 scraper bunlara gitmiyor). HTML yapısı değişirse scraper "0 kart" loglar ve hiç satır yoksa 1 ile çıkar.
 
+### Canlı doğrulama (2026-12-18, curl_cffi, ev IP'si)
+
+- Yapısal parser ham HTML'de çalıştı: `/apple-iphone` "154 üründen", 48'lik sayfalar, ad / fiyat /
+  indirimli fiyat / stok doğru okundu. Sayfa ~0,8 sn'de geliyor; 403/429/challenge görülmedi.
+- `/aksesuarlar` sadece 6 kartlık bir vitrin sayfası, `/apple-tv-ve-ses` ve `/aksesuarlar/airpods-aksesuarlari`
+  ürün listelemiyor. Bu yüzden varsayılan liste aksesuar alt kategorilerini (iPhone, iPad, Mac, Watch,
+  Kulaklık-Hoparlör, AirTag) gezer: 2026-12-18 tam çalışma **2.573 ürün** (~65 istek).
+- `--all-categories`: sitenin kendi `/sitemap-category.xml` dosyasındaki 168 kategori (+ yukarıdakiler) gezilir,
+  sayfa sınırı yok; aynı ürün `product_code` ile bir kez yazılır. 2026-12-18: **2.921 ürün** (1.499 stokta),
+  ~240 istek, 8 dakika. Site haritası `/sitemap-product.xml` 1.559 ürün adresi içeriyor (eksik; liste daha fazla).
+
 ## Çalıştırma
 
 ```bash
@@ -57,9 +68,10 @@ pip install curl_cffi beautifulsoup4 lxml
 python InflationItems/Codes/08_Communication/Troy/troy_scraper.py --limit 100          # kısa deneme
 python InflationItems/Codes/08_Communication/Troy/troy_scraper.py                      # tam çalışma
 python InflationItems/Codes/08_Communication/Troy/troy_scraper.py --category apple-iphone --max-pages 0
+python InflationItems/Codes/08_Communication/Troy/troy_scraper.py --all-categories     # tüm site
 ```
 
-Tam çalışma 7 kategori × birkaç sayfa (~1 sn bekleme) ile bir iki dakika sürer.
+Tam çalışma 11 kategori × birkaç sayfa (~1 sn bekleme) ile 2-3 dakika sürer; tüm site ~8 dakika.
 
 ## Çıktı
 

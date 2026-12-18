@@ -18,6 +18,12 @@ Card markup (2026-12): ``div.product[data-urun-id]`` > ``h2.truncate-text a.titl
 ("Sepette 11.499,00 TL", the cart price of a campaign), the struck-through regular price in the
 same ``.product-price`` block.
 
+Cards without a price are out-of-stock products; the site lists them after the in-stock ones and
+they are skipped (no price to record). ``--all-categories`` reads every leaf category (``_k<id>``)
+from the category sitemap ``/xml/itopya_categories_0.xml`` instead of ``CATEGORIES``. The product
+sitemaps (``/xml/itopya_products_0..7.xml``) listed 6,975 product URLs on 2026-12-18.
+(Live-checked 2026-12-18 from a Turkish home IP with curl_cffi: no challenge, ~0.3 s per page.)
+
 Output: InflationItems/Datas/08_Communication/Itopya/itopya_YYYY-MM-DD.csv
 """
 
@@ -139,7 +145,11 @@ SITE_CODES = {
         "tankli-yazicilar_k103", "kartus_k106", "toner_k108",
     )},
 }
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
+# Prebuilt PCs list their parts in the name ("... RTX 5070 ... 1TB SSD"), which the name rule reads as a
+# peripheral; in computer categories only accessory / not-in-basket beat the site.
+_NAME_WINS_COMPUTER = {tuik08.ACCESSORIES}
+CATEGORY_SITEMAP = BASE_URL + "/xml/itopya_categories_0.xml"
 
 HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -160,7 +170,7 @@ log = logging.getLogger("itopya")
 
 _TOTAL_RX = re.compile(r"([\d.]+)\s*ürün bulundu")
 _PRICE_RX = re.compile(r"\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:,\d{1,2})?")
-_LOGO_RX = re.compile(r"/cdn/\d+/([a-z0-9]+)")
+_LEAF_RX = re.compile(r"<loc>https://www\.itopya\.com/([^<]+_k\d+)</loc>")
 
 
 def fetch_page(session, slug, pg):
@@ -195,7 +205,8 @@ def tl(text):
 
 def classify(name, hint, slug):
     site = SITE_CODES.get(slug)
-    if site and tuik08.classify(name, hint) not in _NAME_WINS:
+    wins = _NAME_WINS_COMPUTER if site == tuik08.COMPUTER else _NAME_WINS
+    if site and tuik08.classify(name, hint) not in wins:
         return site
     return tuik08.classify_any(name, hint)
 
@@ -231,12 +242,8 @@ def to_row(card, label, slug):
                 regular = value
                 break
     text = card.get_text(" ").lower()
-    in_stock = not any(w in text for w in ("tükendi", "stokta yok", "gelince haber ver"))
-    logo = card.select_one(".brand-logo img")
-    brand = ""
-    if logo is not None:
-        lm = _LOGO_RX.search(logo.get("data-src") or "")
-        brand = lm.group(1).upper() if lm and not lm.group(1).isdigit() else ""
+    in_stock = price is not None and not any(w in text for w in ("tükendi", "stokta yok", "gelince haber ver"))
+    brand = name.split()[0].upper() if name else ""  # the card has only a logo image; names start with the brand
     return tuik08.with_category(
         name, price, classify(name, label, slug),
         category=label,
@@ -249,6 +256,15 @@ def to_row(card, label, slug):
     )
 
 
+def all_categories(session):
+    """Every leaf category (``<slug>_k<id>``) listed in the site's category sitemap."""
+    r = session.get(CATEGORY_SITEMAP, timeout=REQUEST_TIMEOUT)
+    r.raise_for_status()
+    slugs = list(dict.fromkeys(_LEAF_RX.findall(r.text)))
+    known = dict(CATEGORIES)
+    return [(s, known.get(s, s.rsplit("_k", 1)[0].replace("-", " ").title())) for s in slugs]
+
+
 def main():
     parser = argparse.ArgumentParser(description="İtopya scraper")
     parser.add_argument("--limit", type=int, default=0, help="Stop after roughly this many products (0 = no limit)")
@@ -256,14 +272,23 @@ def main():
                         help=f"Pages ({PER_PAGE} products each) per category, 0 = all (default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this slug, e.g. notebook_k14 (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Every leaf category of the site (category sitemap), not only TÜİK 08")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
-    categories = [c for c in CATEGORIES if not args.category or c[0] in args.category]
-    categories += [(s, s) for s in args.category if s not in {c[0] for c in CATEGORIES}]
-
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
+    try:  # home page first, like a visitor
+        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+    except Exception as e:
+        log.warning("home page failed: %s", e)
+
+    base = all_categories(session) if args.all_categories else CATEGORIES
+    if args.all_categories:
+        log.info("category sitemap: %d leaf categories", len(base))
+    categories = [c for c in base if not args.category or c[0] in args.category]
+    categories += [(s, s) for s in args.category if s not in {c[0] for c in base}]
 
     rows, seen, failed = [], set(), []
     for slug, label in categories:

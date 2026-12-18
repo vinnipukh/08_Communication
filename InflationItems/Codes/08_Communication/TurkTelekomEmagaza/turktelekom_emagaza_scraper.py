@@ -8,15 +8,19 @@ unpublished content"). Category pages are server-rendered HTML, so this scraper 
 
     GET /tr/<category>?page=N        (N is 0-based, 15 products per page)
 
-Card markup (checked 2026-12-18 in a browser on /tr/akilli-telefon, "57" devices, links ?page=1..3):
-an ``<a href="/tr/products/<brand>/<slug>?v=<variationId>">`` that holds an ``<h3>`` with the name
-(e.g. "APPLE IPHONE 18 PRO MAX 512GB") and the price text, which is one of
+Card markup (checked live 2026-12-18): each card is an ``a.dls-device-card`` with
+``href="/tr/<type>/<brand>/<slug>?v=<variationId>"`` (type: products, tablets, wifi-devices,
+accessories), an ``<h3>`` name (e.g. "APPLE IPHONE 18 PRO MAX 512GB") and the price text, e.g.
 
-    "166.999 TL Kredi Kartı ile Peşin"            -> cash price
-    "Faturaya Ek 6.100 TL x6 Ay Taksitli"          -> added to the phone bill, monthly x months
+    "166.999 TL Kredi Kartı ile Peşin"                                  -> cash price
+    "Faturaya Ek 6.100 TL x6 Ay Taksitli"                               -> bill instalment only
+    "Faturaya Ek 12.000 TL Kredi Kartı ile Peşin 2.000 TL x6 Ay ..."    -> both: cash price is used
 
-Cash rows get ``price`` = the cash price. Bill-instalment rows get ``price`` = monthly x months, with
-``payment_type`` = "faturaya_ek" and the monthly amount and month count in their own columns.
+The device count is in ``.plp-device-count .count-span`` ("57 Cihaz görüntüleniyor"); pages =
+ceil(count / 15). "Popular searches" and footer links to products are not cards and are ignored.
+
+Cash rows get ``price`` = the cash price. Bill-instalment-only rows get ``price`` = monthly x months,
+with ``payment_type`` = "faturaya_ek" and the monthly amount and month count in their own columns.
 
 The telecom tariff scraper already writes ``Datas/08_Communication/TurkTelekom/turktelekom_*.csv``, so
 this one writes to its own folder:
@@ -27,6 +31,7 @@ Output: InflationItems/Datas/08_Communication/TurkTelekomEmagaza/turktelekom_ema
 import argparse
 import csv
 import logging
+import math
 import os
 import random
 import re
@@ -46,9 +51,10 @@ REQUEST_TIMEOUT = 30
 RETRY_COUNT = 4
 BACKOFF = 4  # seconds, multiplied by the attempt number
 PAGE_DELAY = (0.8, 1.6)  # random sleep between requests
-DEFAULT_MAX_PAGES = 30  # 30 x 15 = 450 products per category
+PER_PAGE = 15
 
-# (path, label). TÜİK 08 scope only: /tr/dijital-servisler (digital service codes) is left out.
+# (path, label): the whole device shop. /tr/dijital-servisler (Muud, McAfee, ... service pages) has no
+# price on its listing, so it is left out.
 CATEGORIES = [
     ("/tr/akilli-telefon", "Akıllı Telefon"),
     ("/tr/tablet", "Tablet"),
@@ -63,7 +69,7 @@ SITE_CODES = {
     "/tr/tablet": tuik08.COMPUTER,
     "/tr/modem": tuik08.PERIPHERALS,
 }
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 
 HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -82,7 +88,6 @@ OUTPUT_FILE = os.path.join(data_dir, f"turktelekom_emagaza_{datetime.now().strft
 
 log = logging.getLogger("turktelekom_emagaza")
 
-_PRODUCT_HREF = re.compile(r"^(?:https://emagaza\.turktelekom\.com\.tr)?/tr/products/")
 _AMOUNT = r"(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:,\d{1,2})?)"
 _CASH_RX = re.compile(_AMOUNT + r"\s*TL\s*Kredi\s*Kart", re.I)
 _INSTALMENT_RX = re.compile(_AMOUNT + r"\s*TL\s*x\s*(\d+)\s*Ay", re.I)
@@ -115,22 +120,17 @@ def tl(text):
 
 
 def card_nodes(html):
-    """(href, node) for each product link; node is the largest element that holds only that product."""
+    """([(href, card)], device count or None). Cards are ``a.dls-device-card``; the "popular searches"
+    and footer links to products are not cards and are ignored."""
     soup = BeautifulSoup(html, "lxml")
     out, seen = [], set()
-    for a in soup.find_all("a", href=_PRODUCT_HREF):
-        href = a["href"]
-        if href in seen:
-            continue
-        seen.add(href)
-        node = a
-        while node.parent is not None and node.parent.name not in ("body", "html", "[document]"):
-            hrefs = {x["href"] for x in node.parent.find_all("a", href=_PRODUCT_HREF)}
-            if len(hrefs) > 1:
-                break
-            node = node.parent
-        out.append((href, node))
-    return out
+    for a in soup.select("a.dls-device-card[href]"):
+        if a["href"] not in seen:
+            seen.add(a["href"])
+            out.append((a["href"], a))
+    count = soup.select_one(".plp-device-count .count-span")
+    total = int(count.get_text(strip=True)) if count and count.get_text(strip=True).isdigit() else None
+    return out, total
 
 
 def classify(name, hint, path):
@@ -179,10 +179,12 @@ def to_row(href, node, label, path):
 def main():
     parser = argparse.ArgumentParser(description="Türk Telekom eMağaza device scraper")
     parser.add_argument("--limit", type=int, default=0, help="Stop after roughly this many products (0 = no limit)")
-    parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES,
-                        help=f"Pages (15 products each) per category, 0 = all (default {DEFAULT_MAX_PAGES})")
+    parser.add_argument("--max-pages", type=int, default=0,
+                        help=f"Pages ({PER_PAGE} products each) per category, 0 = all the site reports (default)")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this path, e.g. /tr/akilli-telefon (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Whole shop (same as the default: /tr/dijital-servisler lists no prices)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
@@ -192,15 +194,24 @@ def main():
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
 
-    rows, seen, failed, no_price = [], set(), [], 0
+    try:
+        session.get(BASE_URL + "/tr", timeout=REQUEST_TIMEOUT)  # home page first
+    except Exception as e:
+        log.warning("home page: %s", e)
+    time.sleep(random.uniform(*PAGE_DELAY))
+
+    rows, seen, failed, no_price, totals = [], set(), [], 0, {}
     for path, label in categories:
-        page = 0
-        while not args.max_pages or page < args.max_pages:
+        page, pages = 0, None
+        while (pages is None or page < pages) and (not args.max_pages or page < args.max_pages):
             html = fetch_page(session, path, page)
             if html is None:
                 failed.append(f"{path} page {page}")
                 break
-            cards = card_nodes(html)
+            cards, total = card_nodes(html)
+            if pages is None:
+                totals[path] = total
+                pages = math.ceil(total / PER_PAGE) if total else None
             added = 0
             for href, node in cards:
                 row = to_row(href, node, label, path)
@@ -227,6 +238,7 @@ def main():
             break
         time.sleep(random.uniform(*PAGE_DELAY))
 
+    log.info("site counters: %s", ", ".join(f"{k}={v}" for k, v in totals.items()))
     if failed:
         log.warning("failed requests: %s", ", ".join(failed))
     if no_price:

@@ -76,10 +76,15 @@ _RULES = [
                   r"| projector| (studyo )?monitor kulak"),
     (MOBILE_PHONE, r" akilli telefon| cep telefon| smartphone| iphone [0-9]| iphone (air|se|e|pro) | iphone .*[0-9] ?(gb|tb) "
                    r"| galaxy [szam][0-9]| galaxy z (fold|flip)| huawei (pura|nova|mate)| redmi( note)? [0-9]| poco [a-z]?[0-9]"
-                   r"| xiaomi [0-9]{2}| honor [0-9x]| reno ?[0-9]| tuslu telefon"),
+                   r"| xiaomi [0-9]{2}| honor [0-9x]| reno ?[0-9]| tuslu telefon"
+                   r"| iphone x[rs]?( max)? | (nothing|cmf) phone| oppo (a|reno|find ?x?) ?[0-9]| tecno (camon|spark|pova|pop|phantom)"
+                   r"| infinix (hot|note|zero|smart|gt)| realme (c|gt|note|p)?[0-9]| vivo [vxy][0-9]"),
     (OTHER_DEVICES, r" akilli (cocuk )?saat| smart ?watch| apple watch| galaxy watch| huawei watch| redmi watch"
                     r"| watch (fit|gt|d|ultimate|[0-9])| akilli bileklik| band [0-9]| galaxy ring| akilli yuzuk| airtag"
                     r"| smarttag| takip cihazi| telsiz| sabit telefon| dect| masaustu telefon| giyilebilir| saatler "),
+    # components and monitors from laptop lines ("ASUS TUF Gaming B850 Anakart", "TUF Gaming VG27 Monitör")
+    # before the computer rule, whose laptop-line words would claim them
+    (PERIPHERALS, r" anakart| ekran karti| guc kaynagi| monitor"),
     # computer models before peripherals: "MacBook Air ... 256GB SSD" is a computer
     (COMPUTER, r" laptop| dizustu| notebook| macbook| imac| mac mini| mac studio| mac pro| chromebook| aio "
                r"| (" + _LAPTOP_LINES + r") | (?<!grafik )(?<!cizim )tablet| ipad| galaxy tab| matepad| e kitap okuyucu"

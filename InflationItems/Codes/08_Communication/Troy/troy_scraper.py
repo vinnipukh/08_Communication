@@ -47,16 +47,21 @@ PAGE_DELAY = (0.8, 1.6)  # random sleep between requests
 PER_PAGE = 48
 DEFAULT_MAX_PAGES = 30
 
-# (slug, label): the "Popüler Kategoriler" in the site footer (2026-12-18). /apple-iphone and /apple-mac
-# were checked as product listings; the others are expected to use the same template.
+# (slug, label): device listings from the site footer plus the accessory sub-listings (checked live
+# 2026-12-18). /aksesuarlar itself is a landing page with 6 cards and /apple-tv-ve-ses lists nothing,
+# so the accessory sub-categories are walked instead.
 CATEGORIES = [
     ("apple-iphone", "iPhone"),
     ("apple-mac", "Mac"),
     ("ipad-tum-modeller", "iPad"),
     ("apple-watch-akilli-saat", "Apple Watch"),
     ("muzik", "Müzik"),
-    ("apple-tv-ve-ses", "TV & Ev"),
-    ("aksesuarlar", "Aksesuarlar"),
+    ("aksesuarlar/iphone-aksesuarlari", "iPhone Aksesuarları"),
+    ("aksesuarlar/ipad-aksesuarlari", "iPad Aksesuarları"),
+    ("aksesuarlar/mac-aksesuarlari", "Mac Aksesuarları"),
+    ("aksesuarlar/watch-aksesuarlari", "Watch Aksesuarları"),
+    ("aksesuarlar/kulaklik-hoparlor", "Kulaklık ve Hoparlör"),
+    ("aksesuarlar/airtag", "AirTag"),
 ]
 
 # Device categories keep the site's own category unless the name rule says accessory, peripheral or
@@ -67,9 +72,8 @@ SITE_CODES = {
     "ipad-tum-modeller": tuik08.COMPUTER,
     "apple-watch-akilli-saat": tuik08.OTHER_DEVICES,
     "muzik": tuik08.AUDIO_VIDEO,
-    "apple-tv-ve-ses": tuik08.AUDIO_VIDEO,
 }
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 _MONITOR_RX = re.compile(r"\b(studio|pro) display\b", re.I)  # Apple monitors sold under Mac
 
 HEADERS = {
@@ -204,7 +208,11 @@ def main():
                         help=f"Pages ({PER_PAGE} products each) per category, 0 = all (default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this slug, e.g. apple-iphone (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Every category in /sitemap-category.xml (whole site, ~168), no page cap")
     args = parser.parse_args()
+    if args.all_categories and "--max-pages" not in sys.argv:
+        args.max_pages = 0
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
     categories = [c for c in CATEGORIES if not args.category or c[0] in args.category]
@@ -212,6 +220,18 @@ def main():
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
+    try:  # home page first, like a visitor
+        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+    except Exception as e:
+        log.warning("home page failed: %s", e)
+    if args.all_categories:
+        # The site's own category sitemap lists every category (and sub-category) page. Main categories
+        # come first so products keep their main label; sub-categories only add what is missing.
+        r = session.get(BASE_URL + "/sitemap-category.xml", timeout=REQUEST_TIMEOUT)
+        slugs = re.findall(r"<loc>https://www\.troyestore\.com/([^<]+)</loc>", r.text)
+        known = dict(CATEGORIES)
+        categories = list(CATEGORIES) + [(s, s) for s in dict.fromkeys(slugs) if s not in known]
+        log.info("--all-categories: %d categories", len(categories))
 
     rows, seen, failed = [], set(), []
     for slug, label in categories:

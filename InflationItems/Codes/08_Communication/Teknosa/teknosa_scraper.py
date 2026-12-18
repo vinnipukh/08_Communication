@@ -20,6 +20,11 @@ marketplace accessories), so the scraper walks device-level subcategories (``CAT
 and stops each one after ``--max-pages`` pages (default 100 = 2000 products, relevance order).
 ``--max-pages 0`` walks every page.
 
+``--all-categories`` reads the whole catalogue instead: the empty site search
+``/search/results?q=%3Arelevance&text=&page=N`` returns every product (369,910 on 2026-12-18,
+18,496 pages of 20; deep pages answer normally). ``category`` is then the top level of
+``categoryNameStructure``.
+
 The site sits behind Cloudflare (passive ``__cf_bm`` cookie); curl_cffi with a Chrome
 fingerprint passes it.
 
@@ -101,7 +106,7 @@ SITE_CODES = {
     "media-player-akilli-tv-kutusu-c-101014": tuik08.AUDIO_VIDEO,
     "uydu-alicilari-c-101016": tuik08.AUDIO_VIDEO,
 }
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 
 HEADERS = {
     "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -124,13 +129,18 @@ OUTPUT_FILE = os.path.join(data_dir, f"teknosa_{datetime.now().strftime('%Y-%m-%
 log = logging.getLogger("teknosa")
 
 
+ALL_SLUG = "search"  # --all-categories: the empty site search lists every product
+
+
 def fetch_page(session, slug, page):
     """Returns the decoded JSON of one results page, or None after all retries fail."""
-    url = f"{BASE_URL}/{slug}/results"
+    if slug == ALL_SLUG:
+        url, params, referer = f"{BASE_URL}/search/results", {"q": ":relevance", "text": "", "page": page}, BASE_URL + "/"
+    else:
+        url, params, referer = f"{BASE_URL}/{slug}/results", {"s": ":relevance", "page": page}, f"{BASE_URL}/{slug}"
     for attempt in range(1, RETRY_COUNT + 1):
         try:
-            r = session.get(url, params={"s": ":relevance", "page": page},
-                            headers={"Referer": f"{BASE_URL}/{slug}"}, timeout=REQUEST_TIMEOUT)
+            r = session.get(url, params=params, headers={"Referer": referer}, timeout=REQUEST_TIMEOUT)
             if r.status_code == 404:
                 log.warning("%s: 404, category slug may have changed", slug)
                 return None
@@ -180,6 +190,9 @@ def to_row(p, label, slug=""):
     teknosa_price = num(own.get("priceValue")) if own and not own.get("isOutOfStock") else None
     stock_code = dig(p, "stock", "stockLevelStatus", "code") or ""
     url = p.get("url") or ""
+    if slug == ALL_SLUG:  # "Kategoriler>Bilgisayar & Tablet>Laptop, Notebook" -> "Bilgisayar & Tablet"
+        parts = teknosa_category.split(">")
+        label = parts[1] if len(parts) > 1 else teknosa_category
     return tuik08.with_category(
         name, price, classify(name, f"{teknosa_category} {label}", slug),
         category=label,
@@ -206,11 +219,17 @@ def main():
                         help=f"Pages (20 products each) per category, 0 = all (default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this slug, e.g. cep-telefonu-c-100001 (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Whole catalogue (every category) through the empty site search")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
     categories = [c for c in CATEGORIES if not args.category or c[0] in args.category]
     categories += [(s, s) for s in args.category if s not in {c[0] for c in CATEGORIES}]
+    if args.all_categories:
+        categories = [(ALL_SLUG, "")]
+        if "--max-pages" not in sys.argv:
+            args.max_pages = 0  # whole site: no per-category page cap
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)

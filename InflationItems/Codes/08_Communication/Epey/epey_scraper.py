@@ -105,7 +105,7 @@ SITE_CODES = {
     "sarj-aleti": tuik08.ACCESSORIES,
     "sarj-kablosu": tuik08.ACCESSORIES,
 }
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 
 HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -128,8 +128,17 @@ HREF_RE = re.compile(r'href="([^"]+)"')
 PRICE_CELL_RE = re.compile(r'<li[^>]*class="[^"]*\bfiyat\b[^"]*"[^>]*>(.*?)</li>', re.S)
 PRICE_RE = re.compile(r"(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?)\s*(?:TL|₺)")
 COUNTS_RE = re.compile(r"(\d+)\s*site\s*,\s*(\d+)\s*fiyat", re.I)
-TOTAL_RE = re.compile(r"([\d\.]+)\s+[^<]{0,40}?bulundu")
+VARIANT_RE = re.compile(r'<span class="aile">([^<]*)</span>')
 TAG_RE = re.compile(r"<[^>]+>")
+# Category menu on the home page; --all-categories walks every entry except these non-product
+# pages (account, contact, deal lists, school-choice guides, brand pages are deduped by id anyway).
+MENU_RE = re.compile(r'href="https://www\.epey\.com/([a-z0-9-]+)/"')
+MENU_SKIP = {"uye", "contact", "firsat-urunler", "amazon-prime", "lise-tercih", "universite-tercih",
+             "hediye-karti", "urun"}
+
+
+class Blocked(Exception):
+    pass
 
 
 def fetch_html(session, url, referer):
@@ -140,8 +149,12 @@ def fetch_html(session, url, referer):
             if r.status_code == 404:
                 log.warning("%s: 404, slug may have changed (or past the last page)", url)
                 return None
+            if r.status_code in (403, 429):  # no retrying into a block / rate limit
+                raise Blocked(f"{url}: HTTP {r.status_code}")
             r.raise_for_status()
             return r.text
+        except Blocked:
+            raise
         except Exception as e:  # curl_cffi errors
             log.warning("%s attempt %d/%d failed: %s", url, attempt, RETRY_COUNT, e)
             time.sleep(BACKOFF * attempt)
@@ -165,6 +178,10 @@ def parse_rows(page_html):
         if not nm:
             continue
         name = re.sub(r"\s+", " ", html.unescape(TAG_RE.sub(" ", nm.group(2)))).strip()
+        # the listed variant (storage etc.) sits next to the name: <span class="aile">2 TB</span>
+        variant = VARIANT_RE.search(body)
+        if variant and variant.group(1).strip():
+            name = f"{name} {html.unescape(variant.group(1)).strip()}"
         href = HREF_RE.search(nm.group(1))
         cell = PRICE_CELL_RE.search(body)
         cell_text = html.unescape(TAG_RE.sub(" ", cell.group(1))) if cell else ""
@@ -196,10 +213,14 @@ def main():
     parser = argparse.ArgumentParser(description="Epey scraper (lowest price + offer count, HTML)")
     parser.add_argument("--limit", type=int, default=0, help="Stop after roughly this many products (0 = no limit)")
     parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES,
-                        help=f"Pages (~39 models each) per category, 0 = all (default {DEFAULT_MAX_PAGES})")
+                        help=f"Pages (~24-36 models each) per category, 0 = all (default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this slug, e.g. akilli-telefonlar (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Every category in the home-page menu (~300, whole site), no page cap")
     args = parser.parse_args()
+    if args.all_categories and "--max-pages" not in sys.argv:
+        args.max_pages = 0
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
     categories = [c for c in CATEGORIES if not args.category or c[0] in args.category]
@@ -207,10 +228,19 @@ def main():
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
+    home = ""
     try:
-        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
+        home = session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT).text
     except Exception as e:
         log.warning("home page failed: %s", e)
+    if args.all_categories:
+        known = dict(CATEGORIES)
+        menu = [s for s in dict.fromkeys(MENU_RE.findall(home)) if s not in MENU_SKIP]
+        categories = [(s, known.get(s, s)) for s in menu]
+        log.info("--all-categories: %d categories from the home-page menu", len(categories))
+        if not categories:
+            log.error("no categories found in the home-page menu")
+            sys.exit(1)
 
     rows, seen, failed = [], set(), []
     for slug, label in categories:
@@ -218,15 +248,19 @@ def main():
         first_url = f"{BASE_URL}/{slug}/"
         while not args.max_pages or page <= args.max_pages:
             url = first_url if page == 1 else f"{first_url}{page}/"
-            page_html = fetch_html(session, url, referer=first_url)
+            try:
+                page_html = fetch_html(session, url, referer=first_url)
+            except Blocked as e:
+                log.error("blocked, stopping: %s", e)
+                sys.exit(1)
             if page_html is None:
                 if page == 1:
                     failed.append(slug)
                 break
-            if page == 1:
-                total = TOTAL_RE.search(TAG_RE.sub(" ", page_html))
-                log.info("%s: %s models listed", slug, total.group(1) if total else "?")
             products, unpriced = parse_rows(page_html)
+            if page == 1:  # the pager links up to the last page; past it epey serves page 1 again
+                last = max(map(int, re.findall(rf'href="{re.escape(first_url)}(\d+)/"', page_html)), default=1)
+                log.info("%s: %d pages (~%d models listed)", slug, last, last * (len(products) + len(unpriced)))
             ids = {p["product_code"] for p in products} | set(unpriced)
             if not ids:
                 break

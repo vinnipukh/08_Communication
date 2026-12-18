@@ -6,19 +6,20 @@ API (``/ws/v2/...``, OCC) answers 403 from Akamai to a plain request and robots.
 no other JSON listing endpoint was found (``/<slug>/results`` and ``/<slug>/productList`` give 404).
 So this scraper parses the server-rendered category pages (HTML, last resort):
 
-    GET https://www.arcelik.com.tr/<category-slug>?page=N        (N from 0)
+    GET https://www.arcelik.com.tr/<category-slug>?page=N        (N from 1; no parameter = page 1)
 
-Each product card is a ``div.prd-inner`` with ``data-product-code`` / ``data-product-hierarchy``
-attributes, the name in ``.prd-name .t``, the shop price in ``.prd-price .prc`` and the Oliz
-(financing) price in ``.prc-third``. (Card layout and prices checked 2026-12-18 in a browser on
-/televizyon of both sites; class names from an open-source Arçelik price scraper that uses the same
-curl_cffi request.) A page with no cards, or two pages in a row with no new product, ends a category.
+20 cards per page. Each product card is a ``div.prd-inner`` with ``data-product-code`` /
+``data-product-hierarchy`` attributes, the name in ``.prd-name .t``, the shop price in ``.prd-price .prc``
+and the Oliz (financing) price in ``.prc-third``. The page carries a hidden pagination span with
+``numberOfPages`` and ``totalNumberOfResults``; the scraper reads every page up to ``numberOfPages``.
+Pages are 1-based: ``?page=0`` and ``?page=1`` both return page 1 (checked live 2026-12-18).
 
-Only the TÜİK 08 part is scraped: the top menu items in ``Site.roots`` ("televizyon", "elektronik"),
-their second- and third-level categories are read from the server-rendered category menu
-(``li.lv1-li`` / ``li.lv2-li``) of the home page. White goods, built-in, small home appliances and
-heating / cooling are never visited. Cards whose ``data-product-hierarchy`` starts in one of those
-(cross-sell) are dropped.
+A top-menu page (``/televizyon``, ``/elektronik``, ``/beyaz-esya``, ...) lists every product of its
+branch (checked: /televizyon's 49 products include the 12 of /hotel-tv), so only top-level pages are
+crawled. Default = the TÜİK 08 branches (``Site.roots``: televizyon, elektronik, plus
+``televizyon-aksesuarlari``); cross-sell cards whose ``data-product-hierarchy`` starts in a non-08 branch
+are dropped. ``--all-categories`` crawls every top-menu entry of the home page (white goods, built-in,
+small appliances, heating / cooling, ...) and keeps everything.
 
 Output: InflationItems/Datas/08_Communication/Arcelik/arcelik_YYYY-MM-DD.csv
 """
@@ -33,6 +34,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from html import unescape
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
@@ -45,14 +47,15 @@ REQUEST_TIMEOUT = 30
 RETRY_COUNT = 4
 BACKOFF = 4  # seconds, multiplied by the attempt number
 PAGE_DELAY = (0.8, 1.6)  # random sleep between requests
-DEFAULT_MAX_PAGES = 30
+PAGINATION_RE = re.compile(r'"numberOfPages"\s*:\s*"(\d+)".*?"totalNumberOfResults"\s*:\s*"(\d+)"', re.S)
 
 
 @dataclass
 class Site:
     store: str                      # folder / file name: Arcelik -> arcelik_YYYY-MM-DD.csv
     base_url: str
-    roots: list                     # top-menu slugs to scrape
+    roots: list                     # top-menu slugs scraped by default (TÜİK 08)
+    extra_categories: list = field(default_factory=list)     # other slugs scraped by default
     fallback_categories: list = field(default_factory=list)  # used when the menu can't be read
 
 
@@ -60,14 +63,13 @@ ARCELIK = Site(
     store="Arcelik",
     base_url="https://www.arcelik.com.tr",
     roots=["televizyon", "elektronik"],
-    fallback_categories=["televizyon", "elektronik", "cep-telefonu", "bilgisayar", "tablet", "laptop",
-                         "kulaklik", "akilli-saat", "televizyon-aksesuarlari"],
+    extra_categories=["televizyon-aksesuarlari"],
+    fallback_categories=["televizyon", "elektronik", "televizyon-aksesuarlari"],
 )
 
 # Top-level menu entries that are not division 08 (cross-sell cards from them are dropped).
 SKIP_TOP = {"beyaz esya", "ankastre", "kucuk ev aletleri", "isitma sogutma", "su sebili su aritma",
             "su aritma cihazi", "evcil hayvan urunleri", "yedek parca ve aksesuar", "ek garanti"}
-SKIP_SLUG = re.compile(r"garanti|kampanya|blog|hediye")
 
 # The site's own category (hierarchy + slug, normalized) -> TÜİK item. First match wins; no match = name only.
 # The name rule still wins when it says accessory / peripheral / not-in-basket (see Teknosa).
@@ -81,7 +83,9 @@ SITE_RULES = [(re.compile(p), code) for p, code in [
     (r" kulaklik| hoparlor| ses| soundbar| muzik| projeksiyon| projektor| radyo", tuik08.AUDIO_VIDEO),
     (r" televizyon| tv | oled| qled| led ", tuik08.TELEVISION),
 ]]
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+# Only an explicit accessory / peripheral name beats the site category; "0" from the name rule usually
+# means "unknown model name" (e.g. "Tecno Camon 50 Ultra" under Android Telefon Modelleri).
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 
 HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -139,29 +143,6 @@ def parse_tl(text):
         return None
 
 
-def menu_categories(html, roots):
-    """[(slug, label)] of the second- and third-level categories under the given top-menu slugs."""
-    soup = BeautifulSoup(html, "html.parser")
-    out = []
-    for lv1 in soup.select("li.lv1-li"):
-        a = lv1.find("a", href=True)
-        root = slug_of(a["href"]) if a else ""
-        if root not in roots:
-            continue
-        children = []
-        for sub in lv1.select("ul.lv-2 a[href], ul.lv-3 a[href]"):
-            slug = slug_of(sub["href"])
-            if slug and not SKIP_SLUG.search(slug):
-                children.append((slug, sub.get_text(" ", strip=True)))
-        out += children or [(root, a.get_text(" ", strip=True))]
-    seen, unique = set(), []
-    for slug, label in out:
-        if slug not in seen:
-            seen.add(slug)
-            unique.append((slug, label))
-    return unique
-
-
 def parse_cards(html, base_url):
     """Product dicts of one category page."""
     soup = BeautifulSoup(html, "html.parser")
@@ -213,77 +194,127 @@ def off_scope(hierarchy):
     return norm(top).strip() in SKIP_TOP
 
 
+def root_categories(html):
+    """[(slug, label, [child slugs])] of every top-menu entry (the whole site)."""
+    soup = BeautifulSoup(html, "html.parser")
+    out, seen = [], set()
+    for lv1 in soup.select("li.lv1-li"):
+        a = lv1.find("a", href=True)
+        root = slug_of(a["href"]) if a else ""
+        label = a.get_text(" ", strip=True) if a else ""
+        if not root or root in seen or not label:  # no label = brand-logo menu (Beko: /grundig gives 500)
+            continue
+        seen.add(root)
+        kids = [slug_of(x["href"]) for x in lv1.select("ul.lv-2 a[href], ul.lv-3 a[href]")]
+        out.append((root, label, [k for k in kids if k and k != root]))
+    return out
+
+
+def page_info(html):
+    """(numberOfPages, totalNumberOfResults) from the hidden pagination span, or (None, None)."""
+    m = PAGINATION_RE.search(unescape(html or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
+def crawl_category(session, base, slug, label, args, rows, seen, failed, scope_filter):
+    """All pages of one category into rows. Returns (cards seen, site total or None, dropped)."""
+    dropped, cards_seen, total, pages = 0, 0, None, None
+    page = 1
+    while True:
+        url = f"{base}/{slug}" + (f"?page={page}" if page > 1 else "")
+        html = fetch(session, url, referer=f"{base}/{slug}" if page > 1 else base + "/")
+        if html is None:
+            failed.append(f"{slug} page {page}")
+            break
+        if page == 1:
+            pages, total = page_info(html)
+        cards = parse_cards(html, base)
+        if not cards:
+            if page == 1:
+                log.info("%s: no product cards", slug)
+            break
+        cards_seen += len(cards)
+        added = 0
+        for c in cards:
+            key = c["code"] or c["url"]
+            if key in seen or not c["name"] or c["price"] is None:
+                continue
+            if scope_filter and off_scope(c["hierarchy"]):
+                dropped += 1
+                continue
+            seen.add(key)
+            rows.append(tuik08.with_category(
+                c["name"], c["price"], classify(c["name"], c["hierarchy"], slug),
+                category=label,
+                site_category=c["hierarchy"],
+                regular_price=c["regular_price"],
+                oliz_price=c["oliz_price"],
+                product_code=c["code"],
+                url=c["url"],
+            ))
+            added += 1
+        log.info("%s page %d/%s: %d cards, %d new (total %d)", slug, page, pages or "?", len(cards), added, len(rows))
+        if args.limit and len(rows) >= args.limit:
+            break
+        if (pages and page >= pages) or (args.max_pages and page >= args.max_pages) or (not pages and not added):
+            break
+        page += 1
+        time.sleep(random.uniform(*PAGE_DELAY))
+    return cards_seen, total, dropped
+
+
 def run(site, argv=None):
     parser = argparse.ArgumentParser(description=f"{site.store} scraper")
     parser.add_argument("--limit", type=int, default=0, help="Stop after roughly this many products (0 = no limit)")
-    parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES,
-                        help=f"Pages per category, 0 = until empty (default {DEFAULT_MAX_PAGES})")
+    parser.add_argument("--max-pages", type=int, default=0,
+                        help="Pages per category, 0 = all pages the site reports (default)")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this category slug, e.g. televizyon (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Every top-menu category of the site (white goods, built-in, ... too), not only TÜİK 08")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
     base = site.base_url
+    home = fetch(session, base + "/")  # home page first (cookies), and the category menu
+    time.sleep(random.uniform(*PAGE_DELAY))
 
+    # A top-menu page lists every product of its branch (checked: /televizyon has the 49 TVs incl. the
+    # 12 /hotel-tv ones), so only the top-level pages are crawled; a child page is used only when the
+    # top-level page itself shows no product cards.
+    roots = root_categories(home or "")
     if args.category:
-        categories = [(s, s) for s in args.category]
+        categories = [(s, s, []) for s in args.category]
+    elif args.all_categories:
+        categories = roots
     else:
-        home = fetch(session, base + "/")
-        categories = menu_categories(home or "", site.roots)
-        if not categories:
-            log.warning("category menu not found on the home page, using the fallback list")
-            categories = [(s, s) for s in site.fallback_categories]
-        log.info("%d categories: %s", len(categories), ", ".join(s for s, _ in categories))
+        categories = [r for r in roots if r[0] in site.roots] + [(s, s, []) for s in site.extra_categories]
+    if not categories:
+        log.warning("category menu not found on the home page, using the fallback list")
+        categories = [(s, s, []) for s in site.fallback_categories]
+    log.info("%d categories: %s", len(categories), ", ".join(c[0] for c in categories))
+    scope_filter = not (args.all_categories or args.category)
 
-    rows, seen, failed, dropped = [], set(), [], 0
-    for slug, label in categories:
-        cat_seen, idle = set(), 0
-        page = 0
-        while not args.max_pages or page < args.max_pages:
-            url = f"{base}/{slug}" + (f"?page={page}" if page else "")
-            html = fetch(session, url, referer=f"{base}/{slug}")
-            if html is None:
-                failed.append(f"{slug} page {page}")
-                break
-            cards = parse_cards(html, base)
-            if not cards:
-                if page == 0:
-                    log.info("%s: no product cards", slug)
-                break
-            new_here = [c for c in cards if (c["code"] or c["url"]) not in cat_seen]
-            cat_seen.update(c["code"] or c["url"] for c in cards)
-            added = 0
-            for c in new_here:
-                key = c["code"] or c["url"]
-                if key in seen or not c["name"] or c["price"] is None:
-                    continue
-                if off_scope(c["hierarchy"]):
-                    dropped += 1
-                    continue
-                seen.add(key)
-                rows.append(tuik08.with_category(
-                    c["name"], c["price"], classify(c["name"], c["hierarchy"], slug),
-                    category=label,
-                    site_category=c["hierarchy"],
-                    regular_price=c["regular_price"],
-                    oliz_price=c["oliz_price"],
-                    product_code=c["code"],
-                    url=c["url"],
-                ))
-                added += 1
-            log.info("%s page %d: %d cards, %d new (total %d)", slug, page, len(cards), added, len(rows))
-            idle = idle + 1 if not new_here else 0
-            if idle >= 2 or (args.limit and len(rows) >= args.limit):
-                break
-            page += 1
-            time.sleep(random.uniform(*PAGE_DELAY))
+    rows, seen, failed, dropped, totals = [], set(), [], 0, {}
+    for slug, label, kids in categories:
+        n, total, d = crawl_category(session, base, slug, label, args, rows, seen, failed, scope_filter)
+        dropped += d
+        totals[slug] = total
+        if not n:
+            for kid in kids:
+                if args.limit and len(rows) >= args.limit:
+                    break
+                time.sleep(random.uniform(*PAGE_DELAY))
+                _, totals[kid], d = crawl_category(session, base, kid, label, args, rows, seen, failed, scope_filter)
+                dropped += d
         if args.limit and len(rows) >= args.limit:
             log.info("--limit %d reached", args.limit)
             break
         time.sleep(random.uniform(*PAGE_DELAY))
 
+    log.info("site counters: %s", ", ".join(f"{k}={v}" for k, v in totals.items()))
     if failed:
         log.warning("failed requests: %s", ", ".join(failed))
     if dropped:

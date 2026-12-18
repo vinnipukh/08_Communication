@@ -97,7 +97,7 @@ SITE_CODES = {
     "telefon-urunleri-aksesuari": tuik08.ACCESSORIES,
     "tasinabilir-sarj-cihazi-powerbank": tuik08.ACCESSORIES,
 }
-_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS, tuik08.NOT_IN_BASKET}
+_NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 
 OFFER_COUNT_KEYS = ("offerCount", "offersCount", "numberOfOffers", "totalOfferCount", "offerSize",
                     "merchantCount", "merchantsCount")
@@ -135,12 +135,30 @@ def fetch_html(session, url, params=None, referer=None):
             if r.status_code == 404:
                 log.warning("%s: 404, slug may have changed", url)
                 return None
+            if r.status_code in (403, 429) or "Güvenlik doğrulaması" in r.text[:3000]:
+                # Cloudflare JS challenge ("Güvenlik doğrulaması | Cimri") or rate limit: we do not
+                # solve challenges and do not retry into a block, so stop the whole run here.
+                raise Blocked(f"{url}: HTTP {r.status_code}, bot challenge / rate limit")
             r.raise_for_status()
             return r.text
+        except Blocked:
+            raise
         except Exception as e:  # curl_cffi errors
             log.warning("%s %s attempt %d/%d failed: %s", url, params or "", attempt, RETRY_COUNT, e)
             time.sleep(BACKOFF * attempt)
     return None
+
+
+class Blocked(Exception):
+    pass
+
+
+def sitemap_categories(session):
+    """--all-categories: every category slug in cimri's own category sitemap (4,706 on 2026-12-18)."""
+    r = session.get(BASE_URL + "/sitemaps/category.xml", timeout=REQUEST_TIMEOUT)
+    r.raise_for_status()
+    slugs = re.findall(r"<loc>https://www\.cimri\.com/([a-z0-9-]+)</loc>", r.text)
+    return [(s, s) for s in dict.fromkeys(slugs)]
 
 
 def tr_number(text):
@@ -274,6 +292,8 @@ def main():
                         help=f"Pages per category, 0 = until a page brings nothing new (default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this slug, e.g. cep-telefonlari (repeatable)")
+    parser.add_argument("--all-categories", action="store_true",
+                        help="Every category in /sitemaps/category.xml (whole site)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
@@ -286,13 +306,20 @@ def main():
         session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
     except Exception as e:
         log.warning("home page failed: %s", e)
+    if args.all_categories:
+        categories = sitemap_categories(session)
+        log.info("--all-categories: %d categories from the category sitemap", len(categories))
 
     rows, seen, failed = [], set(), []
     for slug, label in categories:
         page = 1
         while not args.max_pages or page <= args.max_pages:
             url = f"{BASE_URL}/{slug}"
-            page_html = fetch_html(session, url, params={"page": page} if page > 1 else None, referer=url)
+            try:
+                page_html = fetch_html(session, url, params={"page": page} if page > 1 else None, referer=url)
+            except Blocked as e:
+                log.error("blocked, stopping: %s", e)
+                sys.exit(1)
             if page_html is None:
                 failed.append(f"{slug} page {page}")
                 break

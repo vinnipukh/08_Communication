@@ -2,39 +2,50 @@
 
 ## TÜİK 08 kalemleri
 
-| Kalem | Ürün var mı | Kaynak (sitedeki kategori) |
+| Kalem | Ürün var mı | Kaynak (sitedeki kategori, 2026-12-18) |
 |---|---|---|
-| Cep telefonu | ? | Elektronik menüsünde varsa |
-| Bilgisayar | ? | Elektronik menüsünde varsa |
-| Bilgisayar çevre birimleri | ? | |
-| Ses ve görüntü ekipmanı | ? | Elektronik menüsünde varsa |
-| Televizyon | ✅ | Televizyon ve alt kategorileri (OLED, Mini LED, QLED, Google TV, Grundig / Philips / TCL TV ...; 2026-12-18'de 45 ürün) |
-| Diğer iletişim cihazları | ? | |
-| Bilgi ve iletişim aksesuarları | ? | TV aksesuarları menüde varsa |
+| Cep telefonu | ✅ | Elektronik > telefon modelleri |
+| Bilgisayar | ✅ | Elektronik > Bilgisayar (Tablet, Laptop) |
+| Bilgisayar çevre birimleri | ✅ | Elektronik altında (isim / hiyerarşiyle sınıflanır) |
+| Ses ve görüntü ekipmanı | ✅ | Elektronik > Ses & Görüntü Sistemleri (kulaklık, hoparlör) |
+| Televizyon | ✅ | Televizyon (45 ürün) |
+| Diğer iletişim cihazları | ✅ | Elektronik > giyilebilir teknoloji |
+| Bilgi ve iletişim aksesuarları | ✅ | Telefon aksesuarları, Televizyon Aksesuarları |
 | Cep telefonu hizmet ücreti | — | |
 | İnternet hizmet ücreti | — | |
 | Bilgi ve iletişim ekipmanı bakım / onarım ücreti | — | |
 | Dijital içerik / streaming platform aboneliği | — | |
 
-Kapsam dışı (taranmıyor): Beyaz Eşya, Ankastre, Küçük Ev Aletleri, Isıtma Soğutma ve diğer üst menüler.
-`?` satırları ilk canlı çalışmanın logundaki kategori listesiyle doğrulanmalı.
+Varsayılan çalışma `televizyon`, `elektronik` ve `televizyon-aksesuarlari`; `--all-categories` sitenin
+tamamı (Beyaz Eşya, Ankastre, Küçük Ev Aletleri, Isıtma Soğutma ve Enerji ...).
 
 ## Nasıl çalışır
 
 beko.com.tr, arcelik.com.tr ile aynı Arçelik Global SAP Commerce vitrinini kullanıyor (aynı robots.txt, aynı
-kart yapısı). Kod ortak: `beko_scraper.py` yalnızca site ayarını (`base_url`, üst menüler `televizyon`,
-`elektronik`) verir, işi `../Arcelik/arcelik_scraper.py` yapar. Ayrıntılar `../Arcelik/README.md`'de:
-JSON API (`/ws/v2`) Akamai'den 403 ve robots.txt'te yasak, bu yüzden **HTML ayrıştırma** (son çare),
-`https://www.beko.com.tr/<kategori-slug>?page=N`, kart `div.prd-inner`, fiyat `.prd-price .prc`, Oliz fiyatı
-`.prc-third`.
+kart yapısı). Kod ortak: `beko_scraper.py` yalnızca site ayarını (`base_url`, üst menüler) verir, işi
+`../Arcelik/arcelik_scraper.py` yapar. Ayrıntılar `../Arcelik/README.md`'de: JSON API (`/ws/v2`) Akamai'den
+403 ve robots.txt'te yasak, bu yüzden **HTML ayrıştırma**:
+`https://www.beko.com.tr/<üst-menü-slug>?page=N` (1 tabanlı, 20 kart/sayfa, sayfa sayısı sayfadaki
+`numberOfPages`'ten), kart `div.prd-inner`, fiyat `.prd-price .prc`, Oliz fiyatı `.prc-third`.
+
+Beko'nun menüsünde bir de marka logoları menüsü var (`/grundig`, `/lenovo` ...); `/grundig` 500 dönüyor.
+Adı olmayan bu menüler atlanır (ürünleri zaten Televizyon / Elektronik dallarında).
+
+## Hacim (2026-12-18, sitenin kendi sayaçları)
+
+televizyon 45, elektronik 601, beyaz-esya 172, ankastre 99, kucuk-ev-aletleri 420,
+isitma-sogutma-ve-enerji 68, yedek-parca-ve-aksesuar 119, yapay-zeka-destekli-urunler 41 (çakışır),
+diğer 6 küçük dal 104: toplam 1.669 (çakışmalarla; tekil ~1.550-1.600), 90 sayfa isteği.
+İstek başına ~0,15 sn.
 
 ## Çalıştırma
 
 ```bash
 pip install curl_cffi beautifulsoup4
 python InflationItems/Codes/08_Communication/Beko/beko_scraper.py --limit 100          # kısa deneme
-python InflationItems/Codes/08_Communication/Beko/beko_scraper.py                      # tam çalışma
-python InflationItems/Codes/08_Communication/Beko/beko_scraper.py --category televizyon --max-pages 0
+python InflationItems/Codes/08_Communication/Beko/beko_scraper.py                      # TÜİK 08 dalları
+python InflationItems/Codes/08_Communication/Beko/beko_scraper.py --all-categories     # sitenin tamamı
+python InflationItems/Codes/08_Communication/Beko/beko_scraper.py --category televizyon
 ```
 
 ## Çıktı
