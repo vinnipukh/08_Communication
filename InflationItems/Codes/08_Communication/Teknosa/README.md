@@ -30,6 +30,24 @@ GET https://www.teknosa.com/<slug>-c-<id>/results?s=%3Arelevance&page=N
 sayfa boyutu 20'de sabit. `s=%3Arelevance` olmadan `page` parametresi yok sayılır. İstekler `curl_cffi`
 ile Chrome parmak iziyle atılır (site Cloudflare arkasında, pasif `__cf_bm` çerezi).
 
+Oturum tarayıcıyı taklit eder (2026-12-19):
+
+1. Ana sayfa navigasyon başlıklarıyla açılır (`Accept: text/html...`, `Sec-Fetch-Dest: document`,
+   `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Site: none`): JSESSIONID, ROUTE, mnuid, `_cfuvid` ve
+   pasif `__cf_bm` (30 dk ömür) çerezleri alınır.
+2. Kategori sayfası HTML'i (veya `--all-categories` modunda `/search?q=`) aynı oturumda açılır
+   (`Sec-Fetch-Site: same-origin`, `Referer: https://www.teknosa.com/`).
+3. JSON API çağrısı sayfanın kendi XHR başlıklarıyla atılır: `X-Requested-With: XMLHttpRequest`,
+   `Sec-Fetch-Dest: empty`, `Sec-Fetch-Mode: cors`, `Sec-Fetch-Site: same-origin`; curl_cffi'nin
+   Chrome varsayılanı olan navigasyon başlıkları (`Sec-Fetch-User`, `Upgrade-Insecure-Requests`)
+   kaldırılır. Çerezler oturum kavanozunda kalır, tarayıcı profili saklanmaz.
+4. Ana sayfa 20 dakikada bir (ve bir 403/429/503 bloğundan sonra) yeniden açılarak `__cf_bm`,
+   JSESSIONID ve diğer çerezler tazelenir.
+5. 403/429/503 veya doğrulama sayfasında `blockwait.py` kademeli bekler (30 sn → 1 dk → 2 dk →
+   5 dk → 10 dk → 15 dk ...), tekrar denemeden önce çerezler tazelenir; istekler arası bekleme blok
+   düzeyiyle uzar, 20 başarılı yanıtla bir kademe azalır. `blockwait` çözüm/atlatma yapmaz, yalnızca
+   bekler.
+
 - Teknosa aynı zamanda pazaryeri: `seller` kartta görünen satıcı (`Teknosa` = Teknosa'nın kendisi),
   `teknosa_price` Teknosa'nın kendi teklifi (varsa), `seller_count` teklif sayısı. Sadece Teknosa'nın
   sattığı fiyatlar isteniyorsa `teknosa_price` dolu satırlar alınabilir.
@@ -59,7 +77,8 @@ python InflationItems/Codes/08_Communication/Teknosa/teknosa_scraper.py --all-ca
 ```
 
 Tam çalışma 26 kategori × en fazla 100 sayfa, istek başına ~1 sn bekleme ile yaklaşık 30-45 dakika sürer.
-Tüm site 18.496 istek × (~3 sn cevap + ~1,2 sn bekleme) ≈ 21-22 saat (tek IP, tek bağlantı).
+Tüm site 18.496 istek × (~3 sn cevap + ~1,2 sn bekleme) ≈ 21-22 saat (tek IP, tek bağlantı; 20 dakikada bir
+ana sayfa + arama sayfası tazeleme istekleri eklenir).
 
 Günlük tam katalog (2026-12-18'den beri) kendi sunucusunda `run_scraper.sh teknosa_full` ile çalışır:
 `--all-categories --max-minutes 1380`. Satırlar doğrudan `<csv>.part` dosyasına yazılır (370 bin satır 1 GB RAM'e
@@ -69,6 +88,11 @@ GitHub'a gitmez, Hugging Face dataset'ine yüklenir (`deploy/scraper-server/bin/
 
 Canlı deneme 2026-12-18: `--limit 100` 100 satır (Cep Telefonu), `--all-categories --limit 100` 100 satır
 (10 üst kategori); 403/429/challenge görülmedi.
+
+2026-12-19 01:00 koşusunda (ilk tam katalog, eski kod) sunucu IP'sinden ~25 sayfa sonra 403'ler başladı;
+eski 4-16 sn'lik tekrarlar yetmedi ve koşu 540 üründe durdu. Aynı gece `blockwait.py` eklendi. Oturum/çerez
+taklidinden sonra sunucu IP'sinde canlı deneme: `--all-categories --limit 1200` → 60 sayfa, 1200 satır,
+~3 dk, 0 blok.
 
 ## Çıktı
 

@@ -26,7 +26,12 @@ and stops each one after ``--max-pages`` pages (default 100 = 2000 products, rel
 ``categoryNameStructure``.
 
 The site sits behind Cloudflare (passive ``__cf_bm`` cookie); curl_cffi with a Chrome
-fingerprint passes it.
+fingerprint passes it. The session is warmed like a browser (homepage -> listing/search HTML
+-> JSON XHR): the homepage sets JSESSIONID/ROUTE/mnuid/_cfuvid/__cf_bm, the JSON call sends
+the ``Sec-Fetch-Dest: empty`` / ``cors`` / same-origin header set a real XHR sends (curl_cffi's
+Chrome profile defaults are navigation headers), and the homepage is revisited every 20 min
+because ``__cf_bm`` lives 30 min. Cookies are obtained by the scraper itself; no browser
+profile or clearance cookie is stored.
 
 Output: InflationItems/Datas/08_Communication/Teknosa/teknosa_YYYY-MM-DD.csv
 """
@@ -51,6 +56,7 @@ REQUEST_TIMEOUT = 30
 RETRY_COUNT = 4
 BACKOFF = 4  # seconds, multiplied by the attempt number
 PAGE_DELAY = (0.8, 1.6)  # random sleep between requests
+COOKIE_REFRESH = 20 * 60  # seconds between session warm-ups (homepage __cf_bm lives 30 min)
 DEFAULT_MAX_PAGES = 100
 
 # (slug-c-id, label). Device-level subcategories read from the "Alt Kategoriler" filter of
@@ -109,10 +115,32 @@ SITE_CODES = {
 }
 _NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 
-HEADERS = {
+# Header sets per request, in the shape a real Chrome sends them (curl_cffi's Chrome
+# impersonation adds the TLS/HTTP2 fingerprint and sec-ch-ua/User-Agent itself).
+HTML_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+HOME_HEADERS = {  # first top-level navigation to the site
+    "Accept": HTML_ACCEPT,
+    "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
+}
+LISTING_HEADERS = {  # in-site navigation: homepage -> category / search page
+    **HOME_HEADERS,
+    "Sec-Fetch-Site": "same-origin",
+    "Referer": BASE_URL + "/",
+}
+XHR_HEADERS = {  # the listing page's jQuery XHR (None removes a curl_cffi navigation default)
     "Accept": "application/json, text/javascript, */*; q=0.01",
     "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
     "X-Requested-With": "XMLHttpRequest",
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-User": None,
+    "Upgrade-Insecure-Requests": None,
 }
 
 FIELDS = tuik08.COLUMNS + [
@@ -133,20 +161,57 @@ log = logging.getLogger("teknosa")
 ALL_SLUG = "search"  # --all-categories: the empty site search lists every product
 
 
+def landing_url(slug):
+    """The HTML page whose "load more" XHR the JSON API answers."""
+    return f"{BASE_URL}/search?q=" if slug == ALL_SLUG else f"{BASE_URL}/{slug}"
+
+
+def warm_session(session, slug):
+    """Visit homepage -> listing/search page like a visitor (homepage-first navigation).
+
+    The homepage sets JSESSIONID, ROUTE, mnuid, _cfuvid and the passive Cloudflare __cf_bm
+    (30 min TTL) that a browser carries into the listing page's JSON calls. This only reads
+    normal pages with the browser's headers; if Cloudflare refuses one, the API is still tried
+    with the cookies the session already has.
+    """
+    session.warmed_at = time.monotonic()
+    for url, headers in ((BASE_URL + "/", HOME_HEADERS), (landing_url(slug), LISTING_HEADERS)):
+        try:
+            r = session.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
+            if r.status_code != 200:
+                log.warning("warm %s: HTTP %s", url, r.status_code)
+        except Exception as e:
+            log.warning("warm %s failed: %s", url, e)
+
+
+def block_kind(r):
+    """Short label for a block response body (Cloudflare block vs bot-check page)."""
+    body = (r.text or "")[:4000].lower()
+    if "sorry, you have been blocked" in body:
+        return " (Cloudflare block page)"
+    if "just a moment" in body or "checking your browser" in body:
+        return " (bot-check page)"
+    return ""
+
+
 def fetch_page(session, slug, page):
     """Returns the decoded JSON of one results page, or None after all retries fail."""
+    referer = landing_url(slug)
     if slug == ALL_SLUG:
-        url, params, referer = f"{BASE_URL}/search/results", {"q": ":relevance", "text": "", "page": page}, BASE_URL + "/"
+        url, params = f"{BASE_URL}/search/results", {"q": ":relevance", "text": "", "page": page}
     else:
-        url, params, referer = f"{BASE_URL}/{slug}/results", {"s": ":relevance", "page": page}, f"{BASE_URL}/{slug}"
+        url, params = f"{BASE_URL}/{slug}/results", {"s": ":relevance", "page": page}
     attempt = 0
     while attempt < RETRY_COUNT:
         attempt += 1
         try:
-            r = session.get(url, params=params, headers={"Referer": referer}, timeout=REQUEST_TIMEOUT)
+            r = session.get(url, params=params, headers={**XHR_HEADERS, "Referer": referer},
+                            timeout=REQUEST_TIMEOUT)
             if blockwait.blocked(r):
-                if blockwait.wait(f"{slug} page {page}: HTTP {r.status_code}", r.headers.get("Retry-After")):
+                reason = f"{slug} page {page}: HTTP {r.status_code}{block_kind(r)}"
+                if blockwait.wait(reason, r.headers.get("Retry-After")):
                     attempt -= 1  # a block does not use up an error retry
+                    warm_session(session, slug)  # fresh __cf_bm/JSESSIONID before asking again
                     continue
                 return None
             if r.status_code == 404:
@@ -243,11 +308,8 @@ def main():
             args.max_pages = 0  # whole site: no per-category page cap
 
     session = requests.Session(impersonate="chrome")
-    session.headers.update(HEADERS)
-    try:  # first visit picks up the Cloudflare cookie
-        session.get(BASE_URL + "/", timeout=REQUEST_TIMEOUT)
-    except Exception as e:
-        log.warning("home page failed: %s", e)
+    # No session-wide headers: every request below carries the header set its browser equivalent
+    # sends (navigation for the HTML visits, XHR for the JSON calls). Cookies live in the session.
 
     # Rows go straight to a .part file (the whole catalogue is ~370k rows, too many to hold in RAM
     # on a 1 GB server); it is renamed to the dated CSV at the end, so a killed run leaves no CSV.
@@ -260,6 +322,7 @@ def main():
     count, in_stock, own = 0, 0, 0
     seen, failed, stopped = set(), [], False
     for slug, label in categories:
+        warm_session(session, slug)  # homepage -> listing page, picks up/refreshes the cookies
         page, total_pages = 0, None
         while True:
             if args.max_pages and page >= args.max_pages:
@@ -270,6 +333,9 @@ def main():
                 break
             if total_pages is not None and page >= total_pages:
                 break
+            if time.monotonic() - session.warmed_at >= COOKIE_REFRESH:
+                log.info("refreshing session cookies for %s (%d min warm-up)", slug, COOKIE_REFRESH // 60)
+                warm_session(session, slug)
             data = fetch_page(session, slug, page)
             if data is None:
                 failed.append(f"{slug} page {page}")

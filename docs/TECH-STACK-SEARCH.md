@@ -1033,3 +1033,28 @@ Retrying within seconds only repeats the request the site has just refused. All 
 Nothing here works around a block (no proxies, no IP / user-agent / fingerprint rotation, no challenge
 solving): it only waits and slows down. Not converted: Hepsiemlak (its own 35 s → 30 min backoff, run by four
 people from their machines) and PTT AVM / n11 (uncommitted work in progress at the time).
+
+## 3.22 Teknosa: browser-like session cookies + XHR headers for the JSON API (2026-12-19)
+
+After the 403s in the first whole-catalogue run (§3.21), the Teknosa scraper was rewritten to present the API
+call the way the listing page itself does:
+
+- **Session warm-up (homepage-first).** A `curl_cffi` Session (Chrome impersonation) GETs the homepage with
+  navigation headers (`Accept: text/html...`, `Sec-Fetch-Dest: document`, `Mode: navigate`, `Site: none`,
+  `Sec-Fetch-User: ?1`, `Upgrade-Insecure-Requests: 1`), then the category page — or `/search?q=` in
+  `--all-categories` — with same-origin navigation headers and `Referer: /`. The homepage sets
+  `JSESSIONID`, `ROUTE`, `mnuid`, `_cfuvid` and the passive Cloudflare `__cf_bm` (30-minute expiry). No
+  browser, browser profile, clearance cookie or challenge solving is involved.
+- **XHR header coherence.** curl_cffi's Chrome profile defaults carry navigation `Sec-Fetch-*` headers. The
+  `/results` call now sends the listing page's own XHR set: `X-Requested-With: XMLHttpRequest`,
+  `Accept: application/json, text/javascript, */*; q=0.01`, `Sec-Fetch-Dest: empty`, `Sec-Fetch-Mode: cors`,
+  `Sec-Fetch-Site: same-origin`, and drops `Sec-Fetch-User` / `Upgrade-Insecure-Requests` (curl_cffi `None`
+  header values). `Referer` is the category / search page URL.
+- **Cookie refresh.** Re-visiting the homepage every 20 min keeps `__cf_bm` fresh on the 23-hour run; the
+  homepage is also revisited after a `blockwait` pause before repeating the blocked request.
+- **Block log detail.** `block_kind()` labels a 403 body (Cloudflare block page vs bot-check page) in the
+  `blockwait` warning.
+
+Live check on the Teknosa server IP (2026-12-19): `--all-categories --limit 1200` → 60 pages, 1200 rows,
+~3 min, 0 blocks. Homepage HTML is 460 kB and category HTML 1.15 MB, re-fetched every 20 min.
+Details: `InflationItems/Codes/08_Communication/Teknosa/README.md`.
