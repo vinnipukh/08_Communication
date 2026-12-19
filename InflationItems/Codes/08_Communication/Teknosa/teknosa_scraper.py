@@ -1,48 +1,51 @@
 """
-Teknosa (teknosa.com) scraper.
+Teknosa (teknosa.com) scraper — SAP Commerce OCC search API.
 
-teknosa.com runs SAP Commerce (Hybris). Every category page has a JSON twin:
+teknosa.com runs SAP Commerce (Hybris). The catalogue is the OCC product search:
 
-    GET /<slug>-c-<id>/results?s=%3Arelevance&page=N      (Accept: application/json)
+    GET /occ/v2/teknosa/products/search?query=<filters>&pageSize=N&currentPage=N&fields=...
 
-which answers ``{"results": [...20 products...], "pagination": {"numberOfPages": .., "totalNumberOfResults": ..}}``.
-Pages are 0-based and fixed at 20 products (a pageSize parameter is ignored). Without
-``s=%3Arelevance`` the ``page`` parameter is ignored and page 0 comes back every time.
-(checked 2026-12-18 in a browser; see docs/site-analysis/recreation/README.md.)
+- Default response is XML; `fields=products(...),pagination` trims it to the fields used here.
+- `pageSize` is capped at 15000 (asking 20000 returns pageSize=15000).
+- `query=` is empty for the whole catalogue; filters chain with `:`:
+  `:relevance:category:116:category:116004` (category), `:relevance:price:500 - 1000 TL arası`
+  (price bucket), `:relevance:brand:2328`, `:relevance:seller:teknosa`, attributes ...
+  A facet value's `<query><query><value>` is already the next `query` (URL-decoded here with
+  `unquote_plus`).
 
-Teknosa is also a marketplace: ``visiblePrice.shopName`` is the seller shown on the card
-(null = Teknosa itself) and ``availablePrices`` lists every seller's offer. ``price`` is the
-price shown on the card; ``teknosa_price`` is Teknosa's own offer when it has one, so the
-analysis can keep only Teknosa-sold rows if it wants.
+Do NOT page through the whole ~370k result set: the live index re-ranks between requests and page
+slices overlap (25 pages of 15000 returned only 286k-303k unique codes; price/newProduct sorts
+also overlap). Instead the scraper walks the facet tree: a query with > 15000 results is split by
+its facets (the facet counts cover the parent total) and a leaf with <= 15000 results is fetched
+in ONE request (`currentPage=0`, no page-slice drift). Rows are still de-duplicated by
+`product_code`. When facet counts fall short of the parent total the shortfall is logged; a node
+that no facet splits is paged as a fallback.
 
-Top categories are huge (Telefon & Aksesuar ~93k, Bilgisayar & Tablet ~167k products, mostly
-marketplace accessories), so the scraper walks device-level subcategories (``CATEGORIES``)
-and stops each one after ``--max-pages`` pages (default 100 = 2000 products, relevance order).
-``--max-pages 0`` walks every page.
+Works from a fresh session without cookies/browser; curl_cffi with a Chrome fingerprint passes
+Cloudflare. Requests are paced with `blockwait.pause` and 403/429/503 wait with `blockwait.py`
+(the OCC endpoint does answer 429 when hit rapidly, so requests stay strictly sequential).
 
-``--all-categories`` reads the whole catalogue instead: the empty site search
-``/search/results?q=%3Arelevance&text=&page=N`` returns every product (369,910 on 2026-12-18,
-18,496 pages of 20; deep pages answer normally). ``category`` is then the top level of
-``categoryNameStructure``.
-
-The site sits behind Cloudflare (passive ``__cf_bm`` cookie); curl_cffi with a Chrome
-fingerprint passes it. The session is warmed like a browser (homepage -> listing/search HTML
--> JSON XHR): the homepage sets JSESSIONID/ROUTE/mnuid/_cfuvid/__cf_bm, the JSON call sends
-the ``Sec-Fetch-Dest: empty`` / ``cors`` / same-origin header set a real XHR sends (curl_cffi's
-Chrome profile defaults are navigation headers), and the homepage is revisited every 20 min
-because ``__cf_bm`` lives 30 min. Cookies are obtained by the scraper itself; no browser
-profile or clearance cookie is stored.
+`--all-categories` scans the whole catalogue; otherwise the device-level `CATEGORIES` are scanned
+(TÜİK 08 subset; `--max-pages` limits each category to 20 products/page). `--max-minutes` stops
+between requests and keeps what was collected.
 
 Output: InflationItems/Datas/08_Communication/Teknosa/teknosa_YYYY-MM-DD.csv
+
+Columns: product_name, price, category_number, sub_category_number, product_code
+`price` is the REGULAR price: `loyaltyPrice.generalPrice.value` when a TeknoClub (loyalty) price
+exists, otherwise the displayed price (`visiblePrice.priceValue`, fallback `price.value`).
 """
 
 import argparse
 import csv
 import logging
 import os
+import re
 import sys
 import time
 from datetime import datetime
+import xml.etree.ElementTree as ET
+from urllib.parse import unquote_plus
 
 from curl_cffi import requests
 
@@ -52,11 +55,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 BASE_URL = "https://www.teknosa.com"
-REQUEST_TIMEOUT = 30
+OCC_SEARCH_URL = BASE_URL + "/occ/v2/teknosa/products/search"
+REQUEST_TIMEOUT = 120  # a 15000-product leaf answers in ~15 s
 RETRY_COUNT = 4
 BACKOFF = 4  # seconds, multiplied by the attempt number
 PAGE_DELAY = (0.8, 1.6)  # random sleep between requests
-COOKIE_REFRESH = 20 * 60  # seconds between session warm-ups (homepage __cf_bm lives 30 min)
+MAX_PAGE_SIZE = 15000  # OCC clamps pageSize to this (20000 -> 15000)
 DEFAULT_MAX_PAGES = 100
 
 # (slug-c-id, label). Device-level subcategories read from the "Alt Kategoriler" filter of
@@ -118,7 +122,7 @@ _NAME_WINS = {tuik08.ACCESSORIES, tuik08.PERIPHERALS}
 # Header sets per request, in the shape a real Chrome sends them (curl_cffi's Chrome
 # impersonation adds the TLS/HTTP2 fingerprint and sec-ch-ua/User-Agent itself).
 HTML_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
-HOME_HEADERS = {  # first top-level navigation to the site
+HOME_HEADERS = {  # first top-level navigation to the site (warm-up only)
     "Accept": HTML_ACCEPT,
     "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
     "Sec-Fetch-Dest": "document",
@@ -132,8 +136,8 @@ LISTING_HEADERS = {  # in-site navigation: homepage -> category / search page
     "Sec-Fetch-Site": "same-origin",
     "Referer": BASE_URL + "/",
 }
-XHR_HEADERS = {  # the listing page's jQuery XHR (None removes a curl_cffi navigation default)
-    "Accept": "application/json, text/javascript, */*; q=0.01",
+OCC_HEADERS = {  # the JSON/XML XHR shape the storefront sends (None drops curl_cffi defaults)
+    "Accept": "application/xml, text/xml, */*; q=0.01",
     "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
     "X-Requested-With": "XMLHttpRequest",
     "Sec-Fetch-Dest": "empty",
@@ -143,11 +147,22 @@ XHR_HEADERS = {  # the listing page's jQuery XHR (None removes a curl_cffi navig
     "Upgrade-Insecure-Requests": None,
 }
 
-FIELDS = tuik08.COLUMNS + [
-    "category", "teknosa_category", "brand", "regular_price", "loyalty_price", "seller",
-    "teknosa_price", "seller_count", "in_stock", "is_refurbished", "is_used",
-    "product_code", "ean", "url",
-]
+FIELDS = tuik08.COLUMNS + ["product_code"]
+PRODUCT_FIELDS = (
+    "products(code,name,price(value),visiblePrice(priceValue),"
+    "loyaltyPrice(priceValue,generalPrice(value)),categoryHierarchy),pagination"
+)
+
+# Header/title and filter keyword of the facets used to partition the catalogue. `category` may be
+# chained repeatedly to walk the category tree; the others are skipped once already in the query
+# (their facet counts are multi-select and no longer a clean partition of the filtered result).
+KNOWN_FACETS = (
+    ("Alt Kategoriler", None),
+    ("Fiyat Aralığı", "price:"),
+    ("Marka", "brand:"),
+    ("Satıcı", "seller:"),
+)
+GENERIC_FACET_SKIP = {"Müşteri Değerlendirmesi"}
 
 # Klasör yolu (önceki scraper'larla aynı mantık)
 current_script_path = os.path.abspath(__file__)
@@ -158,74 +173,152 @@ OUTPUT_FILE = os.path.join(data_dir, f"teknosa_{datetime.now().strftime('%Y-%m-%
 log = logging.getLogger("teknosa")
 
 
-ALL_SLUG = "search"  # --all-categories: the empty site search lists every product
+ALL_SLUG = "search"  # --all-categories: the catalogue-wide query
 
 
 def landing_url(slug):
-    """The HTML page whose "load more" XHR the JSON API answers."""
+    """The HTML page whose listing the API backs (warm-up only)."""
     return f"{BASE_URL}/search?q=" if slug == ALL_SLUG else f"{BASE_URL}/{slug}"
 
 
-def warm_session(session, slug):
-    """Visit homepage -> listing/search page like a visitor (homepage-first navigation).
+def warm_session(session, slug=ALL_SLUG):
+    """Browse homepage -> listing/search page once like a visitor (homepage-first navigation).
 
-    The homepage sets JSESSIONID, ROUTE, mnuid, _cfuvid and the passive Cloudflare __cf_bm
-    (30 min TTL) that a browser carries into the listing page's JSON calls. This only reads
-    normal pages with the browser's headers; if Cloudflare refuses one, the API is still tried
-    with the cookies the session already has.
+    The OCC endpoint answered without cookies in testing; this only keeps the session in the same
+    shape as a browser visit and is repeated on request failures. No challenge is solved.
     """
-    session.warmed_at = time.monotonic()
     for url, headers in ((BASE_URL + "/", HOME_HEADERS), (landing_url(slug), LISTING_HEADERS)):
         try:
-            r = session.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
+            r = session.get(url, headers=headers, timeout=30)
             if r.status_code != 200:
                 log.warning("warm %s: HTTP %s", url, r.status_code)
         except Exception as e:
             log.warning("warm %s failed: %s", url, e)
 
 
-def block_kind(r):
-    """Short label for a block response body (Cloudflare block vs bot-check page)."""
-    body = (r.text or "")[:4000].lower()
-    if "sorry, you have been blocked" in body:
-        return " (Cloudflare block page)"
-    if "just a moment" in body or "checking your browser" in body:
-        return " (bot-check page)"
-    return ""
-
-
-def fetch_page(session, slug, page):
-    """Returns the decoded JSON of one results page, or None after all retries fail."""
-    referer = landing_url(slug)
-    if slug == ALL_SLUG:
-        url, params = f"{BASE_URL}/search/results", {"q": ":relevance", "text": "", "page": page}
-    else:
-        url, params = f"{BASE_URL}/{slug}/results", {"s": ":relevance", "page": page}
+def occ_get(session, query, page=0, page_size=1, fields=None):
+    """GET one OCC search XML page. Returns the parsed root, or None after retries fail."""
+    params = {"query": query, "pageSize": page_size, "currentPage": page}
+    if fields:
+        params["fields"] = fields
     attempt = 0
     while attempt < RETRY_COUNT:
         attempt += 1
         try:
-            r = session.get(url, params=params, headers={**XHR_HEADERS, "Referer": referer},
-                            timeout=REQUEST_TIMEOUT)
+            r = session.get(OCC_SEARCH_URL, params=params, headers=OCC_HEADERS, timeout=REQUEST_TIMEOUT)
             if blockwait.blocked(r):
-                reason = f"{slug} page {page}: HTTP {r.status_code}{block_kind(r)}"
-                if blockwait.wait(reason, r.headers.get("Retry-After")):
+                if blockwait.wait(f"occ {query[:70]!r} page {page}: HTTP {r.status_code}", r.headers.get("Retry-After")):
                     attempt -= 1  # a block does not use up an error retry
-                    warm_session(session, slug)  # fresh __cf_bm/JSESSIONID before asking again
                     continue
                 return None
-            if r.status_code == 404:
-                log.warning("%s: 404, category slug may have changed", slug)
-                return None
             r.raise_for_status()
-            data = r.json()
-            if not isinstance(data, dict) or "results" not in data:
-                raise ValueError("no 'results' key (HTML or challenge page?)")
+            root = ET.fromstring(r.content)
+            if root.tag != "productCategorySearchPage":
+                raise ValueError(f"unexpected OCC root <{root.tag}>")
             blockwait.ok()
-            return data
-        except Exception as e:  # curl_cffi errors, JSON errors
-            log.warning("%s page %d attempt %d/%d failed: %s", slug, page, attempt, RETRY_COUNT, e)
+            return root
+        except Exception as e:
+            log.warning("occ %r page %d attempt %d/%d failed: %s", query[:70], page, attempt, RETRY_COUNT, e)
             time.sleep(BACKOFF * attempt)
+    return None
+
+
+def parse_facets(root):
+    """{facet name: [(value name, count, decoded next-query), ...]} from a full OCC response."""
+    out = {}
+    for f in root.findall("facets"):
+        name = f.findtext("name") or ""
+        vals = []
+        for v in f.findall("values"):
+            q = v.findtext("query/query/value")
+            if not q:
+                continue
+            try:
+                count = int(v.findtext("count") or 0)
+            except ValueError:
+                continue
+            vals.append((v.findtext("name") or "", count, unquote_plus(q)))
+        out[name] = vals
+    return out
+
+
+def _facet_values(query, total, vals):
+    """Usable child values of one facet: count>0, a real split, and a filter built on `query`."""
+    seen = set()
+    out = []
+    for name, count, q in vals:
+        if count <= 0 or count >= total or not q or q == query or q in seen:
+            continue
+        if query and not q.startswith(query):
+            continue
+        seen.add(q)
+        out.append((name, count, q))
+    return out
+
+
+def choose_split(query, total, facets):
+    """Pick the facet whose values partition `query` best. Returns (name, values, sum) or None.
+
+    Category and price-range splits come first (cheap, natural partitions); brand, generic
+    attributes and finally seller are only used when those cannot split the node. Seller is last:
+    its facet is capped at 300 values and products have several offers (overlapping counts).
+    """
+
+    def usable(name, key, min_cover):
+        if key and key in query:
+            return None
+        vals = _facet_values(query, total, facets.get(name, []))
+        if len(vals) < 2:
+            return None
+        sm = sum(c for _, c, _ in vals)
+        return (vals, sm) if sm >= min_cover * total else None
+
+    cat = usable("Alt Kategoriler", None, 0.90)
+    price = usable("Fiyat Aralığı", "price:", 0.95)
+    if cat and price:
+        # A category split that misses a few products loses to an exact/price split.
+        if cat[1] == total or cat[1] > total:
+            return "Alt Kategoriler", cat[0], cat[1]
+        if price[1] == total or price[1] > cat[1]:
+            return "Fiyat Aralığı", price[0], price[1]
+        return "Alt Kategoriler", cat[0], cat[1]
+    if cat:
+        return "Alt Kategoriler", cat[0], cat[1]
+    if price:
+        return "Fiyat Aralığı", price[0], price[1]
+
+    brand = usable("Marka", "brand:", 0.90)
+    if brand:
+        return "Marka", brand[0], brand[1]
+
+    known = {name for name, _ in KNOWN_FACETS}
+    generics = []
+    for name, raw in facets.items():
+        if name in known or name in GENERIC_FACET_SKIP:
+            continue
+        vals = _facet_values(query, total, raw)
+        if len(vals) < 2:
+            continue
+        # Don't split on the same attribute twice: its filter token is already in the query.
+        if query:
+            suffix = vals[0][2][len(query):]
+            parts = suffix.split(":", 2)
+            token = parts[1] if len(parts) > 1 else ""
+            if token and (":" + token + ":") in query:
+                continue
+        sm = sum(c for _, c, _ in vals)
+        if sm < 0.90 * total:
+            continue
+        cls = 0 if sm == total else (1 if sm > total else 2)
+        generics.append((cls, len(vals), name, vals, sm))
+    if generics:
+        generics.sort(key=lambda c: (c[0], c[1]))
+        best = generics[0]
+        return best[2], best[3], best[4]
+
+    seller = usable("Satıcı", "seller:", 0.95)
+    if seller:
+        return "Satıcı", seller[0], seller[1]
     return None
 
 
@@ -236,14 +329,6 @@ def num(value):
         return None
 
 
-def dig(obj, *keys):
-    for k in keys:
-        if not isinstance(obj, dict):
-            return None
-        obj = obj.get(k)
-    return obj
-
-
 def classify(name, hint, slug):
     site = SITE_CODES.get(slug)
     if site and tuik08.classify(name, hint) not in _NAME_WINS:
@@ -251,50 +336,46 @@ def classify(name, hint, slug):
     return tuik08.classify_any(name, hint)
 
 
-def to_row(p, label, slug=""):
-    name = (p.get("name") or "").strip()
-    teknosa_category = p.get("categoryNameStructure") or ""
-    shown = num(dig(p, "visiblePrice", "priceValue"))
-    lowest = num(dig(p, "price", "value"))
-    price = shown if shown is not None else lowest
-    loyalty = num(dig(p, "loyaltyPrice", "priceValue"))
-    regular = num(dig(p, "loyaltyPrice", "generalPrice", "value"))
-    offers = p.get("availablePrices") or []
-    own = next((o for o in offers if isinstance(o, dict) and not o.get("shopId") and not o.get("shopName")), None)
-    teknosa_price = num(own.get("priceValue")) if own and not own.get("isOutOfStock") else None
-    stock_code = dig(p, "stock", "stockLevelStatus", "code") or ""
-    url = p.get("url") or ""
-    if slug == ALL_SLUG:  # "Kategoriler>Bilgisayar & Tablet>Laptop, Notebook" -> "Bilgisayar & Tablet"
-        parts = teknosa_category.split(">")
-        label = parts[1] if len(parts) > 1 else teknosa_category
-    return tuik08.with_category(
-        name, price, classify(name, f"{teknosa_category} {label}", slug),
-        category=label,
-        teknosa_category=teknosa_category,
-        brand=p.get("brandCategoryName") or "",
-        regular_price=regular if regular is not None else price,
-        loyalty_price=loyalty,
-        seller=dig(p, "visiblePrice", "shopName") or "Teknosa",
-        teknosa_price=teknosa_price,
-        seller_count=len(offers),
-        in_stock=stock_code != "outOfStock" if stock_code else bool(p.get("inStockFlag")),
-        is_refurbished=bool(p.get("isRefurbishedProduct")),
-        is_used=bool(p.get("isUsedProduct")),
-        product_code=p.get("code") or "",
-        ean=p.get("ean") or "",
-        url=(BASE_URL + url) if url.startswith("/") else url,
-    )
+def to_row(p, slug, label):
+    """One OCC <products> element -> CSV row dict (None when code/name/price are missing)."""
+    name = (p.findtext("name") or "").strip()
+    code = p.findtext("code") or ""
+    if not name or not code:
+        return None
+    vis = p.find("visiblePrice")
+    shown = num(vis.findtext("priceValue") if vis is not None else None)
+    if shown is None:
+        pr = p.find("price")
+        shown = num(pr.findtext("value") if pr is not None else None)
+    loyalty = p.find("loyaltyPrice")
+    general = None
+    if loyalty is not None:
+        gp = loyalty.find("generalPrice")
+        if gp is not None:
+            general = num(gp.findtext("value"))
+    price = general if general is not None else shown  # regular (non-member) price
+    if price is None:
+        return None
+    hint = f"{p.findtext('categoryHierarchy') or ''} {label}"
+    sub = classify(name, hint, slug)
+    return tuik08.with_category(name, price, sub, product_code=code)
+
+
+def category_query(slug):
+    """`:relevance:category:<id>` from a storefront category slug, or None."""
+    m = re.search(r"-c-(\d+)$", slug)
+    return f":relevance:category:{m.group(1)}" if m else None
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Teknosa scraper")
+    parser = argparse.ArgumentParser(description="Teknosa scraper (SAP Commerce OCC search API)")
     parser.add_argument("--limit", type=int, default=0, help="Stop after roughly this many products (0 = no limit)")
     parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES,
-                        help=f"Pages (20 products each) per category, 0 = all (default {DEFAULT_MAX_PAGES})")
+                        help=f"Products per category = max-pages*20 (0 = whole category; default {DEFAULT_MAX_PAGES})")
     parser.add_argument("--category", action="append", default=[],
                         help="Only this slug, e.g. cep-telefonu-c-100001 (repeatable)")
     parser.add_argument("--all-categories", action="store_true",
-                        help="Whole catalogue (every category) through the empty site search")
+                        help="Whole catalogue through the OCC search")
     parser.add_argument("--max-minutes", type=float, default=0,
                         help="Stop after this many minutes and keep what was collected (0 = no limit)")
     args = parser.parse_args()
@@ -305,82 +386,173 @@ def main():
     if args.all_categories:
         categories = [(ALL_SLUG, "")]
         if "--max-pages" not in sys.argv:
-            args.max_pages = 0  # whole site: no per-category page cap
+            args.max_pages = 0  # whole site: no per-category cap
 
     session = requests.Session(impersonate="chrome")
-    # No session-wide headers: every request below carries the header set its browser equivalent
-    # sends (navigation for the HTML visits, XHR for the JSON calls). Cookies live in the session.
+    warm_session(session)
 
-    # Rows go straight to a .part file (the whole catalogue is ~370k rows, too many to hold in RAM
-    # on a 1 GB server); it is renamed to the dated CSV at the end, so a killed run leaves no CSV.
+    # Rows go straight to a .part file; it is renamed to the dated CSV at the end, so a killed run
+    # leaves no CSV. UTF-8 BOM and the same CSV writer/newline settings as the other scrapers.
     os.makedirs(data_dir, exist_ok=True)
     part = OUTPUT_FILE + ".part"
     out = open(part, "w", newline="", encoding="utf-8-sig")
     writer = csv.DictWriter(out, fieldnames=FIELDS)
     writer.writeheader()
     deadline = time.time() + args.max_minutes * 60 if args.max_minutes else None
-    count, in_stock, own = 0, 0, 0
-    seen, failed, stopped = set(), [], False
-    for slug, label in categories:
-        warm_session(session, slug)  # homepage -> listing page, picks up/refreshes the cookies
-        page, total_pages = 0, None
-        while True:
-            if args.max_pages and page >= args.max_pages:
-                break
-            if deadline and time.time() > deadline:
-                log.warning("--max-minutes %g reached at %s page %d, keeping %d products", args.max_minutes, slug, page, count)
-                stopped = True
-                break
-            if total_pages is not None and page >= total_pages:
-                break
-            if time.monotonic() - session.warmed_at >= COOKIE_REFRESH:
-                log.info("refreshing session cookies for %s (%d min warm-up)", slug, COOKIE_REFRESH // 60)
-                warm_session(session, slug)
-            data = fetch_page(session, slug, page)
-            if data is None:
-                failed.append(f"{slug} page {page}")
-                break
-            pag = data.get("pagination") or {}
-            if total_pages is None:
-                total_pages = int(pag.get("numberOfPages") or 0)
-                log.info("%s: %s products, %d pages", slug, pag.get("totalNumberOfResults"), total_pages)
-            products = data.get("results") or []
-            if not products:
-                break
-            added = 0
-            for p in products:
-                row = to_row(p, label, slug)
-                key = row["product_code"] or row["url"]
-                if key in seen or not row["product_name"] or row["price"] is None:
-                    continue
-                seen.add(key)
-                writer.writerow(row)
-                count += 1
-                in_stock += bool(row["in_stock"])
-                own += row["seller"] == "Teknosa"
-                added += 1
-            log.info("%s page %d/%d: %d new (total %d)", slug, page + 1, total_pages, added, count)
-            page += 1
-            if args.limit and count >= args.limit:
-                break
-            blockwait.pause(*PAGE_DELAY)
-        if args.limit and count >= args.limit:
+
+    state = {"count": 0, "stopped": False, "failed": [], "seen": set(), "site_total": None, "partial": False}
+
+    def stop_now():
+        if state["stopped"]:
+            return True
+        if args.limit and state["count"] >= args.limit:
             log.info("--limit %d reached", args.limit)
+            state["stopped"] = True
+            state["partial"] = True
+            return True
+        if deadline and time.time() > deadline:
+            log.warning("--max-minutes %g reached, keeping %d products", args.max_minutes, state["count"])
+            state["stopped"] = True
+            state["partial"] = True
+            return True
+        return False
+
+    def emit(root, slug, label, cap):
+        for p in root.findall("products"):
+            if stop_now():
+                return True
+            if cap is not None and cap[0] >= cap[1]:
+                return True
+            row = to_row(p, slug, label)
+            if row is None:
+                continue
+            key = row["product_code"]
+            if not key or key in state["seen"]:
+                continue
+            state["seen"].add(key)
+            writer.writerow(row)
+            state["count"] += 1
+            if cap is not None:
+                cap[0] += 1
+        return False
+
+    def page_query(query, total, slug, label, cap, start_page=0):
+        """Fallback for a node no facet splits: paged fetch (can overlap on the live index)."""
+        pages = max(1, (total + MAX_PAGE_SIZE - 1) // MAX_PAGE_SIZE)
+        for pg in range(start_page, pages):
+            if stop_now() or (cap is not None and cap[0] >= cap[1]):
+                if cap is not None and cap[0] >= cap[1]:
+                    state["partial"] = True
+                return
+            root = occ_get(session, query, page=pg, page_size=MAX_PAGE_SIZE, fields=PRODUCT_FIELDS)
+            if root is None:
+                state["failed"].append(f"{query[:80]} page {pg}")
+                return
+            if emit(root, slug, label, cap):
+                return
+            blockwait.pause(*PAGE_DELAY)
+
+    def scan(slug, label, root_query, row_cap=0):
+        cap = [0, row_cap] if row_cap else None
+        pending = [(root_query, None, 0)]  # (query, known total or None, depth)
+        leaf_no = 0
+        while pending and not state["stopped"]:
+            if stop_now():
+                break
+            if cap is not None and cap[0] >= cap[1]:
+                state["partial"] = True
+                break
+            query, total, depth = pending.pop(0)
+            if total is not None and total > MAX_PAGE_SIZE:
+                if depth >= 8:
+                    log.warning("facet split deeper than 8 levels; paging %r", query[:100])
+                    page_query(query, total, slug, label, cap)
+                    continue
+                info = occ_get(session, query, page=0, page_size=1)
+                if info is None:
+                    state["failed"].append(query[:120])
+                    continue
+                total = int(info.findtext("pagination/totalResults") or 0)
+                if total <= MAX_PAGE_SIZE:
+                    pending.append((query, total, depth))  # live count shrank -> fetch as a leaf
+                else:
+                    choice = choose_split(query, total, parse_facets(info))
+                    if choice is None:
+                        log.warning("%s: no facet split for %d products, paging: %r", slug, total, query[:100])
+                        page_query(query, total, slug, label, cap)
+                    else:
+                        name, vals, sm = choice
+                        log.info("%s: split %d products by %s -> %d children (facet sum %d)",
+                                 slug, total, name, len(vals), sm)
+                        pending.extend((q, c, depth + 1) for _, c, q in vals)
+                blockwait.pause(*PAGE_DELAY)
+                continue
+
+            # Leaf: fetch up to 15000 products in one page (no page-slice drift).
+            root = occ_get(session, query, page=0, page_size=MAX_PAGE_SIZE, fields=PRODUCT_FIELDS)
+            if root is None:
+                state["failed"].append(query[:120])
+                continue
+            actual = int(root.findtext("pagination/totalResults") or 0)
+            prods = root.findall("products")
+            if query == root_query:
+                if slug == ALL_SLUG:
+                    state["site_total"] = actual
+                log.info("%s: %d products", slug, actual)
+            before = state["count"]
+            hit = emit(root, slug, label, cap)
+            leaf_no += 1
+            log.info("%s leaf %d: %d/%d products (%d new, total %d)",
+                     slug, leaf_no, len(prods), actual, state["count"] - before, state["count"])
+            if hit or (cap is not None and cap[0] >= cap[1]):
+                if cap is not None and cap[0] >= cap[1]:
+                    state["partial"] = True
+                break
+            if actual > len(prods):
+                # More than one page exists (count grew / facet estimate was stale): split by facets.
+                if depth >= 8:
+                    page_query(query, actual, slug, label, cap, start_page=1)
+                else:
+                    info = occ_get(session, query, page=0, page_size=1)
+                    if info is None:
+                        state["failed"].append(query[:120])
+                    else:
+                        choice = choose_split(query, actual, parse_facets(info))
+                        if choice is None:
+                            log.warning("%s: no facet split for %d products, paging: %r",
+                                        slug, actual, query[:100])
+                            page_query(query, actual, slug, label, cap, start_page=1)
+                        else:
+                            name, vals, sm = choice
+                            log.info("%s: split %d products by %s -> %d children (facet sum %d)",
+                                     slug, actual, name, len(vals), sm)
+                            pending.extend((q, c, depth + 1) for _, c, q in vals)
+            blockwait.pause(*PAGE_DELAY)
+
+    for slug, label in categories:
+        if state["stopped"]:
             break
-        if stopped:
-            break
+        root_query = "" if slug == ALL_SLUG else category_query(slug)
+        if root_query is None:
+            log.warning("cannot map category slug %r to a Hybris category id (expected ...-c-<digits>); skipping", slug)
+            state["failed"].append(slug)
+            continue
+        row_cap = args.max_pages * 20 if args.max_pages else 0
+        scan(slug, label, root_query, row_cap)
     out.close()
 
-    if failed:
-        log.warning("failed requests: %s", ", ".join(failed))
-    if not count:
+    if state["failed"]:
+        log.warning("failed requests: %s", ", ".join(state["failed"]))
+    if not state["count"]:
         os.remove(part)
         log.error("No products collected.")
         sys.exit(1)
 
     os.replace(part, OUTPUT_FILE)
-    log.info("Saved %d products (%d in stock, %d sold by Teknosa) to %s; %s",
-             count, in_stock, own, OUTPUT_FILE, blockwait.summary())
+    log.info("Saved %d unique products to %s; %s", state["count"], OUTPUT_FILE, blockwait.summary())
+    if state["site_total"] is not None and state["count"] < state["site_total"] and not state["partial"]:
+        log.warning("collected %d of %d products the site reported (shortfall %d)",
+                    state["count"], state["site_total"], state["site_total"] - state["count"])
 
 
 if __name__ == "__main__":

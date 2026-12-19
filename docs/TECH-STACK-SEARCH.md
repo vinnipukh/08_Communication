@@ -1058,3 +1058,45 @@ call the way the listing page itself does:
 Live check on the Teknosa server IP (2026-12-19): `--all-categories --limit 1200` → 60 pages, 1200 rows,
 ~3 min, 0 blocks. Homepage HTML is 460 kB and category HTML 1.15 MB, re-fetched every 20 min.
 Details: `InflationItems/Codes/08_Communication/Teknosa/README.md`.
+
+## 3.23 Teknosa: OCC search API with a facet-partitioned catalogue scan (2026-12-19)
+
+The `/results?s=` JSON path is replaced by the SAP Commerce OCC product search, found while probing the
+storefront backend:
+
+    GET /occ/v2/teknosa/products/search?query=<filters>&pageSize=N&currentPage=N&fields=products(...),pagination
+
+- XML response; `pageSize` is capped at 15000 (20000 returns 15000); `fields=products(code,name,price(value),
+  visiblePrice(priceValue),loyaltyPrice(priceValue,generalPrice(value)),categoryHierarchy),pagination`.
+- It worked with a fresh curl_cffi session without cookies/homepage warm-up; still Cloudflare-fronted
+  (`cf-ray`), same domain as the storefront.
+- `query` chains filters with `:`: `:relevance:category:116`, `:relevance:category:116:category:116004`,
+  `:relevance:price:0 - 500 TL arası`, `:relevance:brand:2328`, `:relevance:seller:teknosa`. Every facet
+  value's `<query><query><value>` is already the next query; it is URL-encoded (spaces as `+`, Turkish
+  chars as `%xx`) and must be decoded with `unquote_plus` before passing it back.
+- **Deep pagination is unstable.** With the live index re-ranking between requests, a 25-page sweep of
+  15000/page returned 370,351 rows but only 302,715 unique codes (59k duplicate codes / 67k duplicate
+  rows); the same with `sort=newProduct-desc` returned 286,249 unique codes. `sort=price-asc` also
+  overlapped on price ties. Page 0 alone had 15,000 unique codes, so the overlap is between pages.
+- **Partition instead of paging.** Walk the facet tree: a node with > 15000 results is split by its
+  `Alt Kategoriler` (category, chainable) / `Fiyat Aralığı` (price bucket) / `Marka` / generic attribute /
+  last-resort `Satıcı` facet values; the children carry their own next-query strings. A leaf with
+  ≤ 15000 results is fetched in ONE request (`currentPage=0`), so no page-slice drift. The split facet's
+  counts cover the parent total (small shortfalls logged); BFS walk, dedupe by `product_code`, paged
+  fallback only if no facet splits a node.
+- **Rate limit:** concurrent tiny facet requests (3 workers, hundreds of requests in ~20 s) triggered
+  HTTP 429. Strictly sequential requests with the usual `blockwait.pause(0.8, 1.6)` completed the whole
+  catalogue with 0 blocks. No changes to `blockwait.py` were needed.
+- **Measured 2026-12-19 (local IP, `--all-categories`):** 370,327 site total at start → 370,193 unique
+  products in 15 min 57 s (357 leaf requests, 26 splits, ~383 requests, 40.3 MB CSV, 0 blocks). Shortfall
+  134 (0.04 %): facet-count gaps (largest 38 in one `Marka` split) plus live count drift. A 40,125-product
+  category (`laptop-notebook-c-116004`) finished 40,125/40,125 in 87 s.
+- **Output columns changed as requested:** `product_name, price, category_number, sub_category_number,
+  product_code` (first four names unchanged). `price` is the regular (non-member) price:
+  `loyaltyPrice.generalPrice.value` when present, otherwise `visiblePrice.priceValue` / `price.value`.
+  `category`, `teknosa_category`, brand, loyalty, seller, stock, ean, url columns were dropped.
+  Classification still uses `tuik08` (`classify_any(name, categoryHierarchy)` in full mode, `SITE_CODES`
+  for device categories); OCC has no `isUsedProduct` field and `categoryHierarchy` is an unordered set
+  that sometimes includes promo categories, but neither is in the new CSV schema.
+
+Details: `InflationItems/Codes/08_Communication/Teknosa/README.md`.

@@ -12,7 +12,7 @@ Varsayılan koşu TÜİK 08 kategorileri. `--all-categories` sitenin tamamını 
 | Site | Klasör | `run_scraper.sh` | Durum | Veri yolu |
 |---|---|---|---|---|
 | Akakçe | Akakce | akakce | çalışıyor | HTML `/<yaprak>,N.html`, 32/sayfa, liste 50. sayfada biter |
-| Teknosa | Teknosa | teknosa | çalışıyor | Hybris JSON `/<slug>-c-<id>/results`, tüm site `/search/results?text=` |
+| Teknosa | Teknosa | teknosa | çalışıyor | SAP Commerce OCC XML `/occ/v2/teknosa/products/search`, facet bölümlü tarama, `pageSize` 15.000 |
 | Epey | Epey | epey | çalışıyor | HTML `/<kat>/<N>/` |
 | Getmobil | Getmobil | getmobil | çalışıyor | Kategori sayfasındaki JSON-LD, 12/sayfa |
 | İncehesap | Incehesap | incehesap | çalışıyor | HTML `#product-grid > div.product[data-product]`, 18/sayfa |
@@ -48,7 +48,7 @@ Varsayımlar:
 | Site | Sitenin tamamı (ürün) | İstek/gün | Süre/gün | VPS |
 |---|---|---|---|---|
 | Akakçe | ~23,6 milyon (teknoloji ~5,2 milyon) | ~737.500 | ~277 sa | **14** (sadece teknoloji: ~61 sa, 4) |
-| Teknosa | 369.910 | 18.496 | ~21,6 sa | **2** |
+| Teknosa | 370.000 | ~380 | ~16 dk | kendi sunucusu (tablo dışı) |
 | Epey | ~460.000 (tahmin; teknoloji ~85.200) | ~15.900 | ~15 sa | **1** (tek başına) |
 | Getmobil | 14.734 | 1.228 | ~30 dk | ortak 1 |
 | Gürgençler | 4.161 | 174 | ~31 dk (10 sn bekleme) | ortak 1 |
@@ -61,15 +61,16 @@ Varsayımlar:
 | Kalan 10 site (Sinerji, Turkcell, Arçelik, Beko, Apple, Vestel, Gamegaraj, Casper, Reeder, Monster, TT) | birkaç yüz–2.750 arası | 2–115 | her biri ≤3 dk | ortak 1 |
 | Cimri | 2.900.927 (sitemap URL'i) | ~97.000 | ~35 sa | (2, engel kalkarsa) |
 
-Kalan 19 site toplam ~2,5 saat sürüyor ve tek bir VPS'e sığıyor. Toplam: Akakçe 14 + Teknosa 2 +
-Epey 1 + ortak 1 = **18 VPS**. Akakçe'nin yalnızca teknoloji kısmı çekilirse **8 VPS**. Cimri'nin engeli kalkarsa +2.
+Kalan 19 site toplam ~2,5 saat sürüyor ve tek bir VPS'e sığıyor. Toplam: Akakçe 14 + Epey 1 + ortak 1 = **16 VPS**
+(Teknosa 2026-12-19'dan beri kendi sunucusunda OCC facet taramasıyla ~16 dk'da tüm katalogu çekiyor).
+Akakçe'nin yalnızca teknoloji kısmı çekilirse **8 VPS**. Cimri'nin engeli kalkarsa +2.
 
 Notlar:
 - **Akakçe'nin sayısı bir üst sınır.** Bir liste en fazla 50 sayfa (1.600 ürün) gösteriyor;
   `--expand-filters` filtre sayfalarına iniyor ama 23,6 milyonun hepsine sayfalayarak ulaşılamaz. Ayrıca
   14 IP'ye bölmek siteye toplamda ~10 istek/sn demek. Bu, tek IP sınırını dağıtarak aşmaya yakın
   bir durum ve sitenin tepkisi denenmedi.
-- **Teknosa ve Epey:** Sayıların çoğu pazaryeri aksesuarı ve eski modeller. Tüm site yerine
-  teknoloji kategorileri çekilirse ikisi de ortak VPS'e sığar.
+- **Epey:** Sayıların çoğu pazaryeri aksesuarı ve eski modeller. Tüm site yerine teknoloji kategorileri
+  çekilirse ortak VPS'e sığar.
 - **Epey:** robots.txt kategori sayfalarına izin veriyor, ama yapay zeka eğitim tarayıcılarını
   (ClaudeBot, GPTBot) tüm siteden yasaklıyor.
