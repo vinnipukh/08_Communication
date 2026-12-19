@@ -52,7 +52,8 @@ case "$NAME" in
   # Easycep (store empty) are not listed. Gürgençler/Teknobiyotik honour robots.txt Crawl-delay (10 s / 5 s).
   teknosa)        TIMEOUT=120m; CMD=("$PY" -u "$CODES/Teknosa/teknosa_scraper.py") ;;
   # whole Teknosa catalogue (~370k products, ~17 min, 40 MB CSV, no browser): OCC search with facet
-  # partitions (see the scraper docstring). Runs at the end of the main queue; HF upload instead of git.
+  # partitions (see the scraper docstring). Runs at the end of the main queue; the 40 MB CSV is pushed to
+  # GitHub like the other stores and mirrored to Hugging Face (HF_THIS=1).
   teknosa_full)   HF_THIS=1; TIMEOUT=60m; CMD=("$PY" -u "$CODES/Teknosa/teknosa_scraper.py" --all-categories --max-minutes 45) ;;
   reeder)         TIMEOUT=10m;  CMD=("$PY" -u "$CODES/Reeder/reeder_scraper.py") ;;
   appletr)        TIMEOUT=30m;  CMD=("$PY" -u "$CODES/AppleTR/appletr_scraper.py") ;;

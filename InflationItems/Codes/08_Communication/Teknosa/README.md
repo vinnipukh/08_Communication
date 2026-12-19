@@ -55,12 +55,13 @@ Tüm site eski `/search/results` yoluyla 18.517 sayfa × 20 ürün ≈ 15-22 saa
 
 Günlük tam katalog (2026-12-19'dan beri ana 08 sunucusunda `run_queue.sh` kuyruğunun sonunda `teknosa_full`):
 `--all-categories --max-minutes 45`, run_scraper timeout 60m. Satırlar doğrudan `<csv>.part` dosyasına yazılır,
-bitince tarihli CSV'ye çevrilir. ~40 MB'lık CSV GitHub'a gitmez (`push_data.sh` Teknosa klasörünü dışlar),
-Hugging Face dataset'ine yüklenir (`bin/hf_upload.sh`, yalnız `teknosa_full` için `HF_THIS=1`; aynı yol:
+bitince tarihli CSV'ye çevrilir. ~40 MB'lık CSV GitHub'a da push edilir (`push_data.sh`, 100 MB dosya sınırının altında),
+ayrıca Hugging Face dataset'ine aynalanır (`bin/hf_upload.sh`, yalnız `teknosa_full` için `HF_THIS=1`; aynı yol:
 `InflationItems/Datas/08_Communication/Teknosa/teknosa_YYYY-MM-DD.csv`).
 
 Ana sunucuda canlı koşu 2026-12-19: 16:14-16:34 (19 dk), **370.318/370.414** tekil ürün, 0 blok; HF commit
-`8aa5f1a`; `push: no new CSVs` (git'e 40 MB eklenmedi). Önceki kendi sunucusu (`.138`) boşta, timer kapalı.
+`8aa5f1a`; o gün git dışı bırakılmıştı (`push: no new CSVs`), 2026-12-19 akşamı GitHub push'u açıldı ve
+`teknosa_2026-12-19.csv` ayrıca GitHub'a eklendi. Önceki kendi sunucusu (`.138`) boşta, timer kapalı.
 
 ## Çıktı
 

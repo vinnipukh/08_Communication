@@ -27,7 +27,7 @@ DEFAULT_QUEUE=(
   rec_small rec_medium rec_shops rec_dr
   report:recreation
   # tech retail (2026-12-18), after the queue's usual ~06:30 end: ~2 h together.
-  # Teknosa full catalogue (2026-12-19: OCC facet scan, ~17 min, 40 MB CSV -> Hugging Face, not git);
+  # Teknosa full catalogue (2026-12-19: OCC facet scan, ~17 min, 40 MB CSV -> GitHub + Hugging Face);
   # Gaming.gen.tr challenges server IPs, so it is not here.
   arcelik beko gurgencler vodafonemagaza appletr vestel turkcellpasaj monster casper ttemagaza itopya teknosa_full
 )

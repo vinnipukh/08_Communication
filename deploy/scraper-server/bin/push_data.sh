@@ -38,9 +38,8 @@ touch "$NEXT"
 INDEX="$WORK/index"  # must not exist yet: git rejects an empty index file
 
 mapfile -t DIRS < <(for d in "${DATA[@]}"; do [ -d "$d" ] && echo "$d"; done)
-# Teknosa's ~40 MB/day CSV goes to Hugging Face (hf_upload.sh), not to git.
-mapfile -t FILES < <([ ${#DIRS[@]} -gt 0 ] && find "${DIRS[@]}" -type f -name '*.csv' -newer "$STAMP" \
-  ! -path 'InflationItems/Datas/08_Communication/Teknosa/*' | sort)
+# Teknosa's ~40 MB/day CSV is under 08_Communication and rides this same push (the run also mirrors it to HF).
+mapfile -t FILES < <([ ${#DIRS[@]} -gt 0 ] && find "${DIRS[@]}" -type f -name '*.csv' -newer "$STAMP" | sort)
 if [ ${#FILES[@]} -eq 0 ]; then
   echo "push: no new CSVs since $(date -r "$STAMP" '+%F %T')"
   exit 0

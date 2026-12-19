@@ -1172,3 +1172,11 @@ The 2026-12-19 recreation Telegram report was `⚠️ Recreation (09) 2026-12-19
   ~2.9 GB), `/var/lib/apt/lists` 327 MB + `/var/cache/apt` 138 MB (root: `sudo apt-get clean`), snapd 777 MB,
   `/srv/previous-work` 1 GB (not ours), active Claude session data `~/.claude/remote` 1.2 GB and
   `/tmp/claude-1006` 240 MB (do not delete while those sessions run).
+
+## 3.27 Teknosa CSV now also pushed to GitHub (2026-12-19)
+
+With the OCC rewrite the Teknosa daily CSV is ~40 MB (5 columns), under GitHub's 100 MB file limit, so the
+`push_data.sh` exclusion of `InflationItems/Datas/08_Communication/Teknosa/*` was removed: `teknosa_full` now
+pushes its CSV to `main` like the other 08 stores (`chore(data): teknosa_full scrape YYYY-MM-DD (server)`) and
+still mirrors it to Hugging Face (`HF_THIS=1`). The 2026-12-19 file (40.3 MB) was pushed manually right after
+the change. Growth note: 40 MB/day is ~1.2 GB/month in git history.
