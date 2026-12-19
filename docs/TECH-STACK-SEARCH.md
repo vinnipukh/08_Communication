@@ -1151,3 +1151,24 @@ The 2026-12-19 recreation Telegram report was `⚠️ Recreation (09) 2026-12-19
   60 % instead of the default 20 %. Routine sample swings no longer mark the recreation report ⚠️; missing/
   empty CSVs and >= 60 % collapses still warn. Checked on the server:
   `REPORT_DRY_RUN=1 bin/daily_report.sh recreation 2026-12-19` → `✅ Recreation (09) 2026-12-19: 4/4 OK`.
+
+## 3.26 Disk cleanup on the main server + GitHub data push check (2026-12-19)
+
+- **GitHub:** the 2026-12-19 queue pushed every job's CSVs (`push: … -> main …` lines, 36 commits on
+  origin since 00:00, including the GitHub Actions 04 utilities / Emlakjet auto-updates).
+  `find InflationItems/Datas -name '*.csv' -newer .last_push` (excluding Teknosa) = 0. Comparing local CSVs
+  with `git ls-tree -r origin/main InflationItems/Datas` (13,132 tracked data files) left only two local-only
+  files: `Teknosa/teknosa_2026-12-19.csv` (HF upload only) and `Marketplace/PttAvm/pttavm_2026-11-30.csv`
+  (paused scraper).
+- **Freed ~1.4 GB** (df 61 % → 56 %, 12 → 13 GB avail):
+  - 3,237 local CSV copies older than 7 days whose `git hash-object --path` matched the `origin/main` blob
+    exactly (706.5 MB; 31 skipped — 1 not on origin, 30 hash-different; last 7 days kept for `daily_report`'s
+    previous-day / 7-day expected checks). Data dir 918 MB -> 188 MB.
+  - `~/08_Communication/tmp`: 750 MB -> 5 MB. The `.env` sets `TMPDIR=$ROOT/tmp`, so telecom Chrome
+    profiles landed there while cleanup.sh only looked in `/tmp`. Fixed `cleanup.sh` to clean `$ROOT/tmp`
+    too, include `com.google.Chrome.*` / `natural_gas_ca_*`, and test `pgrep -x chrome` (the old
+    `pgrep -f chrome` also matched Claude process args containing `claude_for_chrome`).
+- Not user-writable, left alone: `/var/log/journal` 3.1 GB (root: `sudo journalctl --vacuum-size=200M` ->
+  ~2.9 GB), `/var/lib/apt/lists` 327 MB + `/var/cache/apt` 138 MB (root: `sudo apt-get clean`), snapd 777 MB,
+  `/srv/previous-work` 1 GB (not ours), active Claude session data `~/.claude/remote` 1.2 GB and
+  `/tmp/claude-1006` 240 MB (do not delete while those sessions run).

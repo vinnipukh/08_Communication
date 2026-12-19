@@ -21,10 +21,17 @@ find "$ROOT/InflationItems/Datas/08_Communication" "$ROOT/InflationItems/Datas/M
 # Telecom scrapers also write a per-day log under logs/
 find "$ROOT/logs" -type f -name 'telecom*.log' -mtime +30 -delete 2>/dev/null
 
-# temp Chrome profiles left by a crash (only when no scraper is running)
-if ! pgrep -f 'chrome' >/dev/null; then
-  find /tmp -maxdepth 1 \( -name 'beymen_chrome_*' -o -name 'telecom_chrome_*' -o -name '.org.chromium.*' \) \
-       -mmin +720 -exec rm -rf {} + 2>/dev/null
+# temp Chrome profiles left by a crash (only when no Chrome is running). The server .env sets
+# TMPDIR="$ROOT/tmp", so telecom/beymen profiles land there as well as in /tmp (cleanup used to
+# look only in /tmp and let ~740 MB accumulate under tmp/telecom_chrome_*).
+if ! pgrep -x chrome >/dev/null && ! pgrep -x chromium >/dev/null && ! pgrep -x google-chrome >/dev/null; then
+  for d in /tmp "$ROOT/tmp"; do
+    [ -d "$d" ] || continue
+    find "$d" -maxdepth 1 \
+         \( -name 'beymen_chrome_*' -o -name 'telecom_chrome_*' -o -name '.org.chromium.*' \
+            -o -name 'com.google.Chrome.*' -o -name '.com.google.Chrome.*' -o -name 'natural_gas_ca_*' \) \
+         -mmin +720 -exec rm -rf {} + 2>/dev/null
+  done
 fi
 
 # pip / apt caches
