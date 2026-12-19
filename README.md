@@ -56,6 +56,8 @@ Before touching a protected or browser-backed scraper, read `docs/scraping-wiki/
   (`deploy/scraper-server/bin/push_data.sh`), see `deploy/scraper-server/README.md`.
 - GitHub Actions: `scraper_<name>.yml` for the same ten, manual runs only (via `_communication_scraper.yml`).
 - GitHub Actions: `scraper_emlakjet.yml`, daily.
+- Local data sync: `scripts/sync_research_study.py` copies new committed 04/08/09 data into the sibling
+  `InflationResearchStudy` clone, commits and pushes `master`; see `scripts/README.md`.
 
 ## Testing policy
 
