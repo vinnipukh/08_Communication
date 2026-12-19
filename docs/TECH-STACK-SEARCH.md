@@ -1123,5 +1123,10 @@ Changes:
 - The `.138` systemd timer is disabled; that server is idle.
 - Disk: ~40 MB/day on .205 -> 12 GB free lasts ~300 days without export/prune.
 
+Live check after the move (`.205`, 2026-12-19 16:14-16:34 Istanbul): `run_scraper.sh teknosa_full` -> OK in
+19 min, 370,318 unique of 370,414 live products (shortfall 96, 0.03 %), 0 blocks; push_data: "no new CSVs"
+(Teknosa excluded); hf: 1 file -> `InflationResearchStudy/InflationResearchStudy` `8aa5f1a`; peak Python RSS
+~95 MB, box memory 343 MB used of 1.9 GB. `.138` timer disabled.
+
 The two remaining GitHub Actions workflows (`scraper_04_utilities`, `scraper_emlakjet`) stay on GitHub
 runners; they are not server-run. If ever moved, they would fit the same 16 h window (~6 min and ~1-2 h).

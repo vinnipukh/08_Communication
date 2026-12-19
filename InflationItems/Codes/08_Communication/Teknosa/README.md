@@ -53,7 +53,14 @@ Canlı deneme 2026-12-19 (yerel IP, tam katalog): `--all-categories` 370.327 ür
 
 Tüm site eski `/search/results` yoluyla 18.517 sayfa × 20 ürün ≈ 15-22 saat sürüyordu (ve sayfa kayması nedeniyle yine de bir kısmı tekrarlıyordu). Yeni scraper aynı katalogu ~16 dakikada tarar.
 
-Günlük tam katalog `teknosa_full` ile kendi sunucusunda çalışır: `--all-categories --max-minutes 1380`; satırlar doğrudan `<csv>.part` dosyasına yazılır, bitince tarihli CSV'ye çevrilir. ~40 MB'lık CSV GitHub'a gitmez, Hugging Face dataset'ine yüklenir (`deploy/scraper-server/bin/hf_upload.sh`, aynı yol: `InflationItems/Datas/08_Communication/Teknosa/teknosa_YYYY-MM-DD.csv`).
+Günlük tam katalog (2026-12-19'dan beri ana 08 sunucusunda `run_queue.sh` kuyruğunun sonunda `teknosa_full`):
+`--all-categories --max-minutes 45`, run_scraper timeout 60m. Satırlar doğrudan `<csv>.part` dosyasına yazılır,
+bitince tarihli CSV'ye çevrilir. ~40 MB'lık CSV GitHub'a gitmez (`push_data.sh` Teknosa klasörünü dışlar),
+Hugging Face dataset'ine yüklenir (`bin/hf_upload.sh`, yalnız `teknosa_full` için `HF_THIS=1`; aynı yol:
+`InflationItems/Datas/08_Communication/Teknosa/teknosa_YYYY-MM-DD.csv`).
+
+Ana sunucuda canlı koşu 2026-12-19: 16:14-16:34 (19 dk), **370.318/370.414** tekil ürün, 0 blok; HF commit
+`8aa5f1a`; `push: no new CSVs` (git'e 40 MB eklenmedi). Önceki kendi sunucusu (`.138`) boşta, timer kapalı.
 
 ## Çıktı
 
