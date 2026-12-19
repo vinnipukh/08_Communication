@@ -21,6 +21,7 @@ LOCK=/tmp/scraper.lock
 MIN_FREE_MB=1500
 
 NAME="${1:-}"
+HF_THIS=0  # 1 = upload this run's CSVs to Hugging Face (see the bottom of the script)
 case "$NAME" in
   samsung)  TIMEOUT=20m;  CMD=("$PY" -u "$CODES/Samsung/scripts/main.py") ;;
   huawei)   TIMEOUT=10m;  CMD=("$PY" -u "$CODES/Huawei/huawei_scraper.py") ;;
@@ -50,9 +51,9 @@ case "$NAME" in
   # run the script by hand with --all-categories for the whole store. Cimri (Cloudflare challenge) and
   # Easycep (store empty) are not listed. Gürgençler/Teknobiyotik honour robots.txt Crawl-delay (10 s / 5 s).
   teknosa)        TIMEOUT=120m; CMD=("$PY" -u "$CODES/Teknosa/teknosa_scraper.py") ;;
-  # whole Teknosa catalogue (~370k products, ~22 h at 1 request/2 s) on its own server: stops itself after
-  # 23 h and keeps what it has; ~120 MB CSV, so that server sets GIT_PUSH=0 and HF_UPLOAD=1 (bin/hf_upload.sh)
-  teknosa_full)   TIMEOUT=1420m; CMD=("$PY" -u "$CODES/Teknosa/teknosa_scraper.py" --all-categories --max-minutes 1380) ;;
+  # whole Teknosa catalogue (~370k products, ~17 min, 40 MB CSV, no browser): OCC search with facet
+  # partitions (see the scraper docstring). Runs at the end of the main queue; HF upload instead of git.
+  teknosa_full)   HF_THIS=1; TIMEOUT=60m; CMD=("$PY" -u "$CODES/Teknosa/teknosa_scraper.py" --all-categories --max-minutes 45) ;;
   reeder)         TIMEOUT=10m;  CMD=("$PY" -u "$CODES/Reeder/reeder_scraper.py") ;;
   appletr)        TIMEOUT=30m;  CMD=("$PY" -u "$CODES/AppleTR/appletr_scraper.py") ;;
   epey)           TIMEOUT=180m; CMD=("$PY" -u "$CODES/Epey/epey_scraper.py") ;;
@@ -128,8 +129,8 @@ if [ "${GIT_PUSH:-0}" = 1 ]; then
     result="$result · PUSH FAILED (see $RUN_LOG)"
   fi
 fi
-# Optional: upload the run's CSVs to the Hugging Face dataset (HF_UPLOAD=1 in .env, bin/hf_upload.sh)
-if [ "${HF_UPLOAD:-0}" = 1 ]; then
+# Optional: upload the run's CSVs to the Hugging Face dataset (HF_UPLOAD=1 in .env, or HF_THIS=1 for this run)
+if [ "${HF_UPLOAD:-0}" = 1 ] || [ "$HF_THIS" = 1 ]; then
   if timeout 30m "$ROOT/bin/hf_upload.sh" "$start" >> "$RUN_LOG" 2>&1; then
     result="$result · $(tail -n 1 "$RUN_LOG")"
   else

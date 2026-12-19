@@ -19,3 +19,5 @@ pypdf==6.21.3
 pypdfium2==5.14.0
 rapidocr-onnxruntime==1.4.4
 cryptography==50.0.2
+# Teknosa whole-catalogue CSV upload to Hugging Face (bin/hf_upload.sh, teknosa_full)
+huggingface_hub==2.8.0

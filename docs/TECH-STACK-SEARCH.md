@@ -1100,3 +1100,28 @@ storefront backend:
   that sometimes includes promo categories, but neither is in the new CSV schema.
 
 Details: `InflationItems/Codes/08_Communication/Teknosa/README.md`.
+
+## 3.24 All server-run scrapers on one server: Teknosa moved to the main cron box (2026-12-19)
+
+After the OCC rewrite (§3.23) the whole-catalogue Teknosa job dropped from ~22 h to ~17 min, so it moved from
+its own server (`87.248.157.138`) onto the main cron server `85.235.74.205`, which already runs every other
+server-side scraper (the `.146`/`.147`/`.207` boxes are idle, `.194` was never installed). Capacity on the
+main box (2 vCPU, 1.9 GB RAM, 12 GB free disk): the 2026-12-19 queue ran 00:30-08:04 (454 min, 32 items),
+leaving 16 h 26 min to the next 00:30; Teknosa adds ~17 min and 40 MB (queue ends ~08:21). The OCC endpoint
+answered the .205 IP (HTTP 200, 0.14 s). Jobs stay sequential behind `run_scraper.sh`'s lock.
+
+Changes:
+
+- `run_queue.sh`: `teknosa_full` appended to `DEFAULT_QUEUE` after `itopya`.
+- `run_scraper.sh`: `teknosa_full` timeout 1420m -> 60m and `--max-minutes 1380` -> 45 (a stall cannot hold
+  the queue lock into the next day); new `HF_THIS=1` per-job flag so only the Teknosa run calls
+  `hf_upload.sh` (global `HF_UPLOAD=1` would upload every job's CSVs to Hugging Face too).
+- `push_data.sh`: excludes `InflationItems/Datas/08_Communication/Teknosa/*` from git pushes (40 MB/day
+  would add ~1.2 GB/month to the repository); the file is uploaded to the Hugging Face dataset instead.
+- `requirements.txt`: `huggingface_hub==2.8.0` (same version as the old server's venv); the main server's
+  `.env` gets the same `HF_TOKEN`.
+- The `.138` systemd timer is disabled; that server is idle.
+- Disk: ~40 MB/day on .205 -> 12 GB free lasts ~300 days without export/prune.
+
+The two remaining GitHub Actions workflows (`scraper_04_utilities`, `scraper_emlakjet`) stay on GitHub
+runners; they are not server-run. If ever moved, they would fit the same 16 h window (~6 min and ~1-2 h).
