@@ -1130,3 +1130,24 @@ Live check after the move (`.205`, 2026-12-19 16:14-16:34 Istanbul): `run_scrape
 
 The two remaining GitHub Actions workflows (`scraper_04_utilities`, `scraper_emlakjet`) stay on GitHub
 runners; they are not server-run. If ever moved, they would fit the same 16 h window (~6 min and ~1-2 h).
+
+## 3.25 Biletinial row-drop warning: rotating 50-event theatre list, not a scraper failure (2026-12-19)
+
+The 2026-12-19 recreation Telegram report was `⚠️ Recreation (09) 2026-12-19: 3/4 OK`, with
+`⚠️ Biletinial: 1205 rows (yesterday 2171)`. Investigation:
+
+- The job itself was OK (`[group] biletinial: OK in 7.8 min`, 0 blocks); all 50/50 `/tr-tr/tiyatro` events
+  were processed. Cinema was stable (626 rows vs 613, +2 %; 33 films / 30 cinema pages). The whole drop is
+  theatre: 579 rows vs 1558.
+- The `/tr-tr/tiyatro` landing list always has 50 events and rotates during the day: only **4/50** slugs
+  were shared with the previous day (same evening 34/50 matched again). `GetMoreItems` with empty
+  `cityId` returns `hasMore: false`; 4 of the 50 events had 0 rows on the 19th because their sessions
+  showed no ticket price (`TÜKENDİ` / sold out — confirmed on the live pages).
+- The previous 12 days' totals were 1557-2523 rows; 1205 is the low end of the same sample-size variation.
+  City pages like `/tr-tr/tiyatro/istanbul` expose more via `GetMoreItems` with `cityId=147&cityUrl=istanbul`
+  (Istanbul has 678 theatre events alone); scraping every city would be thousands of detail pages, far
+  beyond the 50-event daily panel the scraper deliberately samples.
+- Fix in `daily_report.sh`: `dropped()` takes an optional threshold and `drop_pct_for Biletinial` returns
+  60 % instead of the default 20 %. Routine sample swings no longer mark the recreation report ⚠️; missing/
+  empty CSVs and >= 60 % collapses still warn. Checked on the server:
+  `REPORT_DRY_RUN=1 bin/daily_report.sh recreation 2026-12-19` → `✅ Recreation (09) 2026-12-19: 4/4 OK`.

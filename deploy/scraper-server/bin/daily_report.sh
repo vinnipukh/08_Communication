@@ -75,8 +75,20 @@ sum_rows() {
   echo "$total"
 }
 
-dropped() {  # now before -> true when now is DROP_PCT % or more below before
-  [ -n "$2" ] && [ "$2" -gt 0 ] && [ $(( $1 * 100 )) -lt $(( $2 * (100 - DROP_PCT) )) ]
+dropped() {  # now before [pct] -> true when now is pct % (default DROP_PCT) or more below before
+  local pct=${3:-$DROP_PCT}
+  [ -n "$2" ] && [ "$2" -gt 0 ] && [ $(( $1 * 100 )) -lt $(( $2 * (100 - pct) )) ]
+}
+
+# Sources whose row count is not a stable catalogue. Biletinial's theatre rows are sessions of the
+# 50-event /tr-tr/tiyatro landing list, which rotates during the day (2026-12-19: 1205 rows vs 2171
+# with the same 50 events parsed; only 4/50 events shared with the previous day, 4 had no ticket price).
+# Keep showing the row count but warn only on a collapse (>= 60% drop).
+drop_pct_for() {
+  case "$1" in
+    Biletinial) echo 60 ;;
+    *) echo "$DROP_PCT" ;;
+  esac
 }
 
 # Sets icon/note from the last log.txt status line of job $1 (icon empty when it ended OK).
@@ -162,7 +174,7 @@ else
         problems+="    ❌ $src: no rows today"$'\n'
       else
         sum=$(( sum + now )); n=$(( n + 1 ))
-        dropped "$now" "$before" && problems+="    ⚠️ $src: $now rows (yesterday $before)"$'\n'
+        dropped "$now" "$before" "$(drop_pct_for "$src")" && problems+="    ⚠️ $src: $now rows (yesterday $before)"$'\n'
       fi
     done
     if [ -z "$icon" ]; then
