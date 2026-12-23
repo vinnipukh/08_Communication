@@ -11,18 +11,31 @@ Rows are mapped to two COICOP items:
     0946201 Payments for sports facilities (abonelik, serbest/tek kullanım seans, paket üyelik ...)
 Prices include VAT (stated under each table and in the 2026 council tariff).
 
+TLS: the server sends a new leaf certificate (issued by RapidSSL G5 TLS RSA4096 SHA384 2022
+CA1) with the old RapidSSL TLS RSA CA G1 intermediate, so normal verification fails with
+"unable to get local issuer certificate". A plain request is tried first; if the certificate
+check fails, the missing intermediate is taken from the leaf certificate's AIA caIssuers URL,
+verified against a certifi root, and added to a temporary trust bundle for this host only.
+
 Output: InflationItems/Datas/09_Recreation/ArnavutkoyBelediyesi/arnavutkoy_YYYY-MM-DD.csv
 """
 
 import argparse
+import atexit
 import csv
+import ipaddress
 import logging
 import re
+import shutil
+import socket
+import ssl
 import sys
+import tempfile
 import time
-from datetime import datetime
+import warnings
+from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 from curl_cffi import requests
@@ -32,7 +45,8 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if p.nam
 import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
 
 
-BASE_URL = "https://spor.arnavutkoy.bel.tr"
+HOST = "spor.arnavutkoy.bel.tr"
+BASE_URL = f"https://{HOST}"
 FACILITY_INDEX = f"{BASE_URL}/tesisler"
 
 OUTPUT_DIR = (
@@ -69,6 +83,10 @@ SENTENCE_PRICE = re.compile(r"([^.:]{3,80}?Ücreti)\s*:\s*([\d.,]+)\s*(?:₺|TL)
 REQUEST_DELAY = 2
 REQUEST_TIMEOUT = 30
 MAX_RETRIES = 3
+CONNECT_TIMEOUT = 20
+MAX_INTERMEDIATE_BYTES = 20_000
+# Fallback CA-issuers URL if the leaf certificate AIA cannot be read dynamically.
+FALLBACK_INTERMEDIATE_URL = "http://cacerts.digicert.com/RapidSSLG5TLSRSA4096SHA3842022CA1.crt"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -113,12 +131,164 @@ def classify(group, item):
     return None
 
 
+def is_certificate_error(error):
+    text = str(error).lower()
+    return "certificate" in text or "ssl" in text or "(60)" in text
+
+
+def _is_public_ca_url(url):
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if parsed.scheme not in ("http", "https") or not host:
+        return False
+    if host == "localhost" or host.endswith((".local", ".internal")):
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return False
+
+
+def _fetch_leaf_certificate(host):
+    """Read the peer leaf certificate; no HTTP request and no trust decision here."""
+    from cryptography import x509
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    with socket.create_connection((host, 443), timeout=CONNECT_TIMEOUT) as sock:
+        with context.wrap_socket(sock, server_hostname=host) as tls_sock:
+            der = tls_sock.getpeercert(binary_form=True)
+    return x509.load_der_x509_certificate(der)
+
+
+def _discover_intermediate_url(host):
+    """Return (ca_issuers_url, leaf_cert_or_None) from the live leaf's AIA extension."""
+    from cryptography import x509
+    from cryptography.x509.oid import AuthorityInformationAccessOID, ExtensionOID
+
+    try:
+        leaf = _fetch_leaf_certificate(host)
+    except Exception as error:
+        logging.warning(f"Could not inspect peer certificate for {host} ({error}); using fallback AIA URL")
+        return FALLBACK_INTERMEDIATE_URL, None
+
+    try:
+        aia = leaf.extensions.get_extension_for_oid(ExtensionOID.AUTHORITY_INFORMATION_ACCESS).value
+    except x509.ExtensionNotFound:
+        return FALLBACK_INTERMEDIATE_URL, leaf
+
+    for desc in aia:
+        if desc.access_method == AuthorityInformationAccessOID.CA_ISSUERS and isinstance(
+            desc.access_location, x509.UniformResourceIdentifier
+        ):
+            url = desc.access_location.value
+            if _is_public_ca_url(url):
+                return url, leaf
+
+    return FALLBACK_INTERMEDIATE_URL, leaf
+
+
+def _download_intermediate_bytes(url):
+    """Download the CA intermediate certificate with Chrome TLS impersonation and retries."""
+    if not _is_public_ca_url(url):
+        raise RuntimeError(f"Refusing to fetch an intermediate certificate from {url}")
+
+    last_error = None
+    attempt = 0
+    while attempt < MAX_RETRIES:
+        attempt += 1
+        try:
+            response = requests.get(
+                url,
+                impersonate="chrome",
+                timeout=(CONNECT_TIMEOUT, 30),
+                allow_redirects=False,
+            )
+            if blockwait.is_block(response.status_code):
+                if blockwait.wait(f"{url}: HTTP {response.status_code}", response.headers.get("Retry-After")):
+                    attempt -= 1
+                    continue
+                raise RuntimeError(
+                    f"Unexpected answer for the intermediate certificate ({url}): "
+                    f"blocked (HTTP {response.status_code})"
+                )
+            if response.status_code == 200 and 0 < len(response.content) <= MAX_INTERMEDIATE_BYTES:
+                blockwait.ok()
+                return response.content
+            last_error = f"HTTP {response.status_code}, {len(response.content)} bytes"
+        except RequestException as error:
+            last_error = str(error)
+
+        if attempt < MAX_RETRIES:
+            time.sleep(REQUEST_DELAY * attempt * 2)
+
+    raise RuntimeError(f"Unexpected answer for the intermediate certificate ({url}): {last_error}")
+
+
+def build_trust_bundle(host=HOST):
+    """Path of a PEM bundle = certifi roots + the AIA intermediate, verified against a root."""
+    import certifi
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    ca_url, leaf = _discover_intermediate_url(host)
+    data = _download_intermediate_bytes(ca_url)
+    intermediate = (
+        x509.load_pem_x509_certificate(data)
+        if data.startswith(b"-----")
+        else x509.load_der_x509_certificate(data)
+    )
+
+    now = datetime.now(timezone.utc)
+    if not intermediate.not_valid_before_utc <= now <= intermediate.not_valid_after_utc:
+        raise RuntimeError("The intermediate certificate is not currently valid")
+
+    if not intermediate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+        raise RuntimeError("The downloaded certificate is not a CA certificate")
+
+    if leaf is not None and leaf.issuer != intermediate.subject:
+        raise RuntimeError("The downloaded intermediate does not match the server certificate issuer")
+
+    roots_pem = Path(certifi.where()).read_bytes()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # a few roots have a non-positive serial number
+        roots = x509.load_pem_x509_certificates(roots_pem)
+
+    # Only trust the intermediate when a root already trusted by certifi signed it.
+    for root in (item for item in roots if item.subject == intermediate.issuer):
+        try:
+            intermediate.verify_directly_issued_by(root)
+        except Exception:
+            continue
+        logging.info(
+            "Intermediate %s verified against root %s",
+            intermediate.subject.rfc4514_string(),
+            root.subject.rfc4514_string(),
+        )
+        break
+    else:
+        raise RuntimeError("The intermediate certificate is not signed by a certifi root; not trusting it")
+
+    folder = Path(tempfile.mkdtemp(prefix="arnavutkoy_trust_"))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    bundle = folder / "bundle.pem"
+    bundle.write_bytes(roots_pem + b"\n" + intermediate.public_bytes(serialization.Encoding.PEM))
+    return str(bundle)
+
+
 def fetch_html(session, url, referer):
     attempt = 0
     while attempt < MAX_RETRIES:
         attempt += 1
         try:
-            response = session.get(url, headers={"Referer": referer}, timeout=REQUEST_TIMEOUT)
+            response = session.get(
+                url,
+                headers={"Referer": referer},
+                timeout=REQUEST_TIMEOUT,
+                verify=session.verify,
+            )
             if blockwait.blocked(response):
                 if blockwait.wait(f"{url}: HTTP {response.status_code}", response.headers.get("Retry-After")):
                     attempt -= 1  # a block does not use up an error retry
@@ -130,6 +300,20 @@ def fetch_html(session, url, referer):
             logging.warning(f"HTTP {response.status_code} for {url} (attempt {attempt})")
 
         except RequestException as error:
+            if session.verify is True and is_certificate_error(error):
+                logging.warning(
+                    "Certificate chain of %s is incomplete (%s); adding its authenticated intermediate",
+                    HOST,
+                    str(error).splitlines()[0][:120],
+                )
+                try:
+                    session.verify = build_trust_bundle(HOST)
+                except Exception as bundle_error:
+                    logging.error(f"Could not build trust bundle for {HOST}: {bundle_error}")
+                else:
+                    attempt -= 1  # certificate bootstrap does not use up an error retry
+                    time.sleep(REQUEST_DELAY)
+                    continue
             logging.warning(f"Request failed for {url} (attempt {attempt}): {error}")
 
         time.sleep(REQUEST_DELAY * attempt * 2)
@@ -270,7 +454,7 @@ def main():
         links = facility_links(index or "") or facility_links(homepage or "")
         if not links:
             logging.error("No facility links found. Existing CSV was not overwritten.")
-            return
+            sys.exit(1)
         if args.limit > 0:
             links = links[:args.limit]
         logging.info(f"{len(links)} facility pages")
@@ -289,10 +473,11 @@ def main():
                     seen.add(product["product_name"])
                     all_products.append(product)
 
-    if all_products:
-        save_to_csv(all_products, OUTPUT_DIR / f"arnavutkoy_{args.date}.csv")
-    else:
-        logging.warning("No rows collected. Existing CSV was not overwritten.")
+    if not all_products:
+        logging.error("No rows collected. Existing CSV was not overwritten.")
+        sys.exit(1)
+
+    save_to_csv(all_products, OUTPUT_DIR / f"arnavutkoy_{args.date}.csv")
 
     by_code = {}
     for product in all_products:

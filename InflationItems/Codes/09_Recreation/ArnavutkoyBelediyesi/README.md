@@ -15,6 +15,13 @@ GET https://spor.arnavutkoy.bel.tr/tesisler      (facility list -> /tesis/<slug>
 GET https://spor.arnavutkoy.bel.tr/tesis/<slug>  (12 facility pages)
 ```
 
+TLS: on 2026-12-21 the site switched to a new leaf certificate (`*.arnavutkoy.bel.tr`, issued by
+RapidSSL G5 TLS RSA4096 SHA384 2022 CA1) but still sends the old RapidSSL TLS RSA CA G1
+intermediate, so normal verification fails with curl (60) "unable to get local issuer certificate".
+Verification is never switched off: on that error the scraper reads the live leaf's AIA
+`caIssuers` URL, downloads the intermediate, verifies it against a `certifi` root, and retries
+with a temporary PEM bundle for `spor.arnavutkoy.bel.tr` only.
+
 Each facility page has fee tables in `.page-content__description`: rows are
 `<label> | <price> ₺`, rows without a price are group headers ("Yüzme Kursları (10 Seans)",
 "ÖZEL DERS TARİFELERİ (ALETLİ PİLATES)", "YENİ SPOR KOMPLEKSİ 1 AYLIK PAKET"). A table without a
@@ -72,8 +79,9 @@ uv run python -I -X utf8 InflationItems/Codes/09_Recreation/ArnavutkoyBelediyesi
 uv run python -I -X utf8 InflationItems/Codes/09_Recreation/ArnavutkoyBelediyesi/arnavutkoy_scraper.py --limit 2   # bounded run
 ```
 
-Options: `--limit N` (first N facility pages), `--date YYYY-MM-DD`. 14 requests at 2 s, ~30 s.
-No CSV is written when nothing is parsed.
+Options: `--limit N` (first N facility pages), `--date YYYY-MM-DD`. 14 requests at 2 s, ~30 s
+(plus one certificate request when the TLS chain is incomplete). No CSV is written when nothing
+is parsed, and the script exits 1 so `run_group.py` reports the job as FAILED instead of OK.
 
 ## Sitemap
 

@@ -26,12 +26,19 @@ uv run python -I -X utf8 InflationItems/Codes/09_Recreation/AnkaraVHO/ankara_vho
 | `--allow-older` | Accept an older one-page table when the newest period has only a booklet (see caveats). |
 
 Run time on 2026-10-31: about 4 s with `--extract text`, about 15 s with `--extract ocr`
-(one page rendered at scale 3). One HTML page and one 0.7 MB PDF are downloaded.
+(one page rendered at scale 3). One HTML page and one 0.7 MB PDF are downloaded. If the site's
+GWS check appears (see below), one headless Chrome start adds a few seconds before the PDF is
+downloaded.
 
 ## How the PDF is chosen
 
 1. `curl_cffi` session with `impersonate="chrome"`, homepage first, then
-   `/asgari-ucret-tarifeleri/`. No browser is needed (no challenge seen).
+   `/asgari-ucret-tarifeleri/`. Since 2026-12-23 the site's LiteSpeed front end answers HTML
+   requests from the cron server (and other non-browser clients) with a 200 **GWS** proof-of-work
+   check page (`Checking your browser`, `/.gws-verify`); static PDFs and sitemaps are not
+   challenged. When that page is detected, one headless Chrome (`undetected_chromedriver`, closed
+   before OCR) loads the URL until it redirects and its cookies are copied into the `curl_cffi`
+   session. No challenge is solved in Python; if Chrome is unavailable the request fails.
 2. Every link to `/wp-content/uploads/YYYY/MM/*.pdf` on that page is a candidate. Since 2026-11 the
    page shows each file as `<span>title</span><a>PDF görüntüle ↗</a>`, so the title is the `<span>`
    in front of the link (the link text itself is used when there is no such span). Candidates whose

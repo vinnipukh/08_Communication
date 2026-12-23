@@ -10,6 +10,11 @@ table rules are found in the image, so a row is the band between two rules. Text
 from the PDF text layer (`--extract text`) or from RapidOCR (`--extract ocr`, default); with
 OCR the text layer, where present, stays the reference and every OCR difference is logged.
 
+Since 2026-12-23 the site's LiteSpeed front end answers HTML requests from non-browser
+clients with a 200 GWS proof-of-work check page ("Checking your browser", `/.gws-verify`);
+static PDFs are not challenged. `curl_cffi` cannot run the JavaScript check, so a headless
+Chrome loads the challenged page once and its cookies are handed to the `curl_cffi` session.
+
 Output: InflationItems/Datas/09_Recreation/AnkaraVHO/ankara_vho_YYYY-MM-DD.csv
 """
 
@@ -20,8 +25,12 @@ import csv
 import difflib
 import html
 import logging
+import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from datetime import datetime
@@ -71,6 +80,10 @@ HEADERS = {
     "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8",
 }
 
+# GWS browser check page served to non-browser clients; static PDFs/sitemaps are not challenged.
+GWS_CHALLENGE_MARKER = "/.gws-verify"
+BROWSER_WAIT = 30
+
 # Only the four shared columns are written. Other per-product fields are used inside the run
 # (deduplication, naming) but are not saved.
 CSV_COLUMNS = ["product_name", "price", "category_number", "sub_category_number"]
@@ -108,14 +121,127 @@ ITEM_NUMBER_PATTERN = re.compile(r"^\s*\d{1,2}\s*[-–.]?\s*(?=[^\W\d_])")
 # ----------------------------------------------------------------------------------------
 
 
-def get(session, url, referer=None):
+def chrome_major_version():
+    """Installed Chrome's major version (uc otherwise downloads the newest driver)."""
+    if os.getenv("CHROME_VERSION_MAIN"):
+        return int(os.environ["CHROME_VERSION_MAIN"])
+    for binary in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        try:
+            out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=15).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        match = re.search(r"(\d+)\.\d+\.\d+", out)
+        if match:
+            return int(match.group(1))
+    for base in (os.getenv("PROGRAMFILES", ""), os.getenv("PROGRAMFILES(X86)", ""), os.getenv("LOCALAPPDATA", "")):
+        app = Path(base) / "Google" / "Chrome" / "Application"
+        if app.is_dir():
+            versions = [int(p.name.split(".")[0]) for p in app.iterdir() if re.match(r"\d+\.", p.name)]
+            if versions:
+                return max(versions)
+    return None
+
+
+class GWSBrowser:
+    """Lazily started headless Chrome that clears the GWS check and returns its cookies."""
+
+    def __init__(self):
+        self.driver = None
+        self.profile_dir = None
+
+    def _start(self):
+        import undetected_chromedriver as uc
+
+        logger.info("Starting headless Chrome to clear the GWS browser check")
+        opts = uc.ChromeOptions()
+        for arg in ("--window-size=1366,900", "--no-sandbox", "--disable-dev-shm-usage", "--lang=tr-TR"):
+            opts.add_argument(arg)
+        self.profile_dir = tempfile.mkdtemp(prefix="ankara_vho_chrome_")
+        self.driver = uc.Chrome(
+            options=opts,
+            headless=True,
+            version_main=chrome_major_version(),
+            user_data_dir=self.profile_dir,
+        )
+        self.driver.set_page_load_timeout(REQUEST_TIMEOUT)
+        # headless Chrome's UA says "HeadlessChrome", which bot managers flag.
+        ua = self.driver.execute_script("return navigator.userAgent").replace("HeadlessChrome", "Chrome")
+        self.driver.execute_cdp_cmd("Network.setUserAgentOverride", {"userAgent": ua})
+
+    def solve(self, url):
+        """Load url in Chrome until the GWS check redirects; return cookies or None."""
+        try:
+            if self.driver is None:
+                self._start()
+            logger.info("Chrome: loading %s to clear the GWS browser check", url)
+            self.driver.get(url)
+            for _ in range(BROWSER_WAIT):
+                if GWS_CHALLENGE_MARKER not in (self.driver.page_source or "")[:5000]:
+                    return self.driver.get_cookies()
+                time.sleep(1)
+            logger.warning("Chrome: GWS check did not clear on %s after %ds", url, BROWSER_WAIT)
+        except Exception as error:
+            logger.warning("Chrome: could not clear GWS check on %s: %s", url, error)
+            self.close()
+        return None
+
+    def close(self):
+        if self.driver is not None:
+            try:
+                self.driver.quit()
+            except Exception:
+                pass
+            self.driver = None
+        if self.profile_dir:
+            # Chrome's child processes still write to the profile for a moment after quit().
+            for _ in range(10):
+                shutil.rmtree(self.profile_dir, ignore_errors=True)
+                if not os.path.exists(self.profile_dir):
+                    break
+                time.sleep(1)
+            self.profile_dir = None
+
+
+def is_gws_challenge(response):
+    if response.status_code != 200:
+        return False
+    if "text/html" not in response.headers.get("content-type", ""):
+        return False
+    return GWS_CHALLENGE_MARKER in response.text[:5000]
+
+
+def copy_cookies(session, cookies):
+    for cookie in cookies:
+        if cookie.get("name") and cookie.get("value") is not None:
+            session.cookies.set(
+                cookie["name"],
+                cookie["value"],
+                domain=cookie.get("domain") or "",
+                path=cookie.get("path") or "/",
+            )
+
+
+def get(session, url, referer=None, browser=None):
     headers = {"Referer": referer} if referer else None
+    cleared = False
 
     attempt = 0
     while attempt < MAX_RETRIES:
         attempt += 1
         try:
             response = session.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
+
+            if is_gws_challenge(response):
+                if cleared or browser is None:
+                    raise RuntimeError(f"GWS browser check on {url} did not clear")
+                logger.warning("GWS browser check on %s; clearing with headless Chrome", url)
+                cookies = browser.solve(url)
+                if not cookies:
+                    raise RuntimeError(f"Could not clear GWS browser check for {url}")
+                copy_cookies(session, cookies)
+                cleared = True
+                attempt -= 1  # clearance does not use up an error retry
+                continue
 
             if blockwait.blocked(response):
                 if blockwait.wait(f"{url}: HTTP {response.status_code}", response.headers.get("Retry-After")):
@@ -210,8 +336,8 @@ def choose_tariff_pdf(listing_html, allow_older=False):
     return chosen
 
 
-def download_pdf(session, url):
-    response = get(session, url, referer=LISTING_URL)
+def download_pdf(session, url, browser=None):
+    response = get(session, url, referer=LISTING_URL, browser=browser)
 
     if not response.content.startswith(b"%PDF"):
         raise RuntimeError(f"Response is not a PDF: {url}")
@@ -700,14 +826,16 @@ def main():
 
     session = requests.Session(impersonate="chrome")
     session.headers.update(HEADERS)
+    browser = GWSBrowser()
 
     try:
-        get(session, BASE_URL)
-        listing = get(session, LISTING_URL, referer=BASE_URL)
+        get(session, BASE_URL, browser=browser)
+        listing = get(session, LISTING_URL, referer=BASE_URL, browser=browser)
         chosen = choose_tariff_pdf(listing.text, allow_older=args.allow_older)
         logger.info("Tariff %s: %s (%s)", chosen["period"], chosen["text"], chosen["url"])
-        pdf_bytes = download_pdf(session, chosen["url"])
+        pdf_bytes = download_pdf(session, chosen["url"], browser=browser)
     finally:
+        browser.close()
         session.close()
 
     rows = build_output(extract_rows(pdf_bytes, args.extract), chosen)
