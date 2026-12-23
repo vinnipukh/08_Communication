@@ -1,9 +1,11 @@
 # PTT AVM scraper
 
-`scraper.py` — PTT AVM (`https://www.pttavm.com`) elektronik ürünleri, TÜİK 08 (Bilgi ve iletişim).
+`scraper.py` — PTT AVM (`https://www.pttavm.com`) sitesinin tamamı (2026-12-04'ten beri varsayılan). Her ürün bir TÜİK
+2026 ana grubuna (01–13) ve 7 haneli kalem koduna sınıflanır; **her ana grup kendi dosyasına** yazılır (bkz. Çıktı).
 
 PTT AVM bir **pazaryeri** olduğu için TÜİK 08 klasörünün dışında, `Codes/Marketplace/` altında durur:
-kod `InflationItems/Codes/Marketplace/PttAvm/`, veri `InflationItems/Datas/Marketplace/PttAvm/`.
+kod `InflationItems/Codes/Marketplace/PttAvm/`, veri `InflationItems/Datas/<NN_Grup>/PttAvm/`
+(2026-12-04 öncesi tek dosya: `InflationItems/Datas/Marketplace/PttAvm/`).
 
 Tarayıcı yok, çerez yok, Cloudflare yok. Sitenin ürün listesi React ile çiziliyor ama arkasındaki her şey
 düz JSON: `https://bff.pttavm.com/api/v1/search` ve `.../search/facets`. Scraper yalnızca bu iki uçla
@@ -26,7 +28,13 @@ konuşur. **Async**: `curl_cffi.AsyncSession` ile, worker başına bir oturum (b
 | Bilgi ve iletişim ekipmanı bakım / onarım ücreti | — | |
 | Dijital içerik / streaming platform aboneliği | — | |
 
-Kapsam dışı (varsayılan olarak aynı CSV'ye yazılır, `site_category` ile ayrılabilir, `sub_category_number = 0`):
+Varsayılan kapsam **sitenin tamamı**: menüdeki 16 üst kategori (`elektronik-c-1` … `film-muzik-ve-oyun-c-16`;
+facets uç noktasında "tüm kategoriler" düğümü yok, boş `category` HTTP 400 döner). 2026-12-04 kuru çalıştırma:
+4.443 kategori, 3.789 yaprak, sitenin saydığı 16,5 milyon ilan. Eski varsayılan (Elektronik + Foto & Kamera)
+`--electronics` ile hâlâ seçilebilir.
+
+Kapsam dışı (aynı CSV'ye yazılır, `site_category` ile ayrılabilir, `sub_category_number = 0`): giyim, kitap,
+süpermarket vb. tüm elektronik dışı dallar ve elektronik içinde
 Beyaz Eşya, Elektrikli Ev & Mutfak Aletleri, Isıtma & Soğutma Sistemleri ve oyun konsolları, drone'lar,
 scooter'lar gibi 08 sepetine girmeyen ürünler. Sadece 08 kalemlerini toplamak için `--tech-only`
 (Beyaz Eşya, küçük ev aletleri ve ısıtma/soğutma dallarını atlar).
@@ -43,7 +51,12 @@ scooter'lar gibi 08 sepetine girmeyen ürünler. Sadece 08 kalemlerini toplamak 
 3. **Paralel çekim.** Her (yaprak, katman) önce sayfa 0'ı yoklar; dönen `actualTotalCount` o katmanın kaç
    sayfa olduğunu söyler. Yoklamalar ve sayfalar `asyncio` ile paralel gider (işçi başına bir
    `curl_cffi` oturumu, Chrome TLS parmak izi), sonuçlar ürün id'siyle tekilleştirilir.
-4. **Sınıflandırma.** `tuik08.classify(ürün adı, yaprak kategori etiketi)` 7 haneli TÜİK kalem kodunu
+4. **Sınıflandırma** (`coicop.py`). Sitenin kategori yolu (`Giyim & Aksesuar > Kadın > Giyim > Pantolon`)
+   üst kategori başına sıralı anahtar kelime kurallarıyla ana grubu ve kalemi seçer; kurallar kökün
+   *altındaki* yolu okur (kök adları "Yapı Market & Bahçe", "Takı & Gözlük & Saat" her ürünü bahçe/saat
+   yapardı). Giyimde cinsiyet/yaş yoldan (kadın, erkek, kız/erkek çocuk, bebek), parça adından kalem.
+   Yalnızca elektronik dalları ürün adına bakar: `tuik08.classify(ürün adı, yaprak kategori etiketi)`
+   7 haneli 08 kalem kodunu
    verir. İpucu olarak yalnızca yaprak etiketi geçilir: tam yol bir mouse için "Bilgisayar & Tablet" ile
    başlıyor ve altındaki her aksesuarı bilgisayar sanardı.
 
@@ -97,8 +110,14 @@ satırları** üretiyor (17.444), yani sonuç eşzamanlılığa bağlı değil.
 # plan: kaç kategori, kaç katman, kaç sayfa
 python InflationItems/Codes/Marketplace/PttAvm/scraper.py --dry-run
 
-# günlük çalıştırma (Elektronik + Foto & Kamera, katman başına 1 sayfa)
+# varsayılan: sitenin tamamı, katman başına 1 sayfa
 python InflationItems/Codes/Marketplace/PttAvm/scraper.py
+
+# tam envanter, sitenin tamamı (milyonlarca satır: --stream şart)
+python InflationItems/Codes/Marketplace/PttAvm/scraper.py --size 72 --max-pages 0 --stream
+
+# sadece Elektronik + Foto & Kamera (2026-12-04 öncesi varsayılan)
+python InflationItems/Codes/Marketplace/PttAvm/scraper.py --electronics
 
 # sadece 08 sepetine giren dallar
 python InflationItems/Codes/Marketplace/PttAvm/scraper.py --tech-only
@@ -113,7 +132,8 @@ python InflationItems/Codes/Marketplace/PttAvm/scraper.py --limit 3000
 
 | Seçenek | Varsayılan | Ne yapar |
 |---|---|---|
-| `--category SLUG` | `elektronik-c-1` + `fotograf-ve-kamera-c-7` | Taranacak kök(ler); tekrarlanabilir |
+| `--category SLUG` | sitenin 16 üst kategorisi | Taranacak kök(ler); tekrarlanabilir |
+| `--electronics` | kapalı | Yalnızca `elektronik-c-1` + `fotograf-ve-kamera-c-7` |
 | `--tech-only` | kapalı | Beyaz eşya / küçük ev aleti / ısıtma-soğutma dallarını atlar |
 | `--workers` | 8 | Eşzamanlı işçi = uçuştaki `AsyncSession` sayısı; **4, 8 veya 12** |
 | `--size` | 24 | İstek başına ürün (1–72) |
@@ -122,17 +142,41 @@ python InflationItems/Codes/Marketplace/PttAvm/scraper.py --limit 3000
 | `--limit` | 0 | Yaklaşık bu kadar üründe durur, `*_limit.csv` yazar |
 | `--rate-limit` | 100 | Tüm işçilerin toplam istek hızı tavanı (istek/sn); `0` = kapalı |
 | `--max-minutes` | 0 | Bu süre dolunca durur ve eldekini yazar (D&R scraper'ındaki gibi); `0` = sınırsız |
-| `--output` | tarihli yol | CSV yolu |
+| `--stream` | kapalı | Satırları geldikçe CSV'ye yazar (sıralamaz); milyonlarca satırlık taramada şart |
+| `--output` | ana grup dosyaları | Tek CSV yolu (ana gruplara bölmeden) |
+| `--split CSV` | — | Tarama yok: mevcut tek dosyayı yeniden sınıflayıp ana grup dosyalarına böler |
 | `--dry-run` | — | Planı yazdırır, istek atmaz |
 
 2026-11-30'dan beri günlük kuyrukta değil ve GitHub workflow'u kapalı (n11 tamamen taranamıyor);
 sunucuda elle `bin/run_scraper.sh pttavm` ile çalıştırılabilir (`deploy/scraper-server/`).
 
+## Otomatik günlük çalıştırma (Windows)
+
+`run_daily.py`, Windows Görev Zamanlayıcı'da "oturum açıldığında" (2 dk gecikmeyle) çalışacak şekilde
+kaydedilir: ağın gelmesini bekler, bugünün dosyaları Hugging Face veri setinde zaten varsa hiçbir şey
+yapmadan çıkar, yoksa tam taramayı (`--workers 8 --size 72 --max-pages 0 --stream`) çalıştırıp 9 grup
+dosyasını tek commit olarak yükler. Tarama sırasında uykuya geçmeyi engeller; aynı anda ikinci kopyayı
+`logs/pttavm_auto/run.lock` ile engeller. Log: `logs/pttavm_auto/<tarih>.log` (gitignore'da); sonunda
+üç denemeyi tüketen istek sayısı ve ağ hatası sayısı yazılır. Bu sayılar sıfırdan büyükse o günün
+dosyalarında eksik sayfa olabilir; yükleme yine de yapılır.
+
+```powershell
+# elle çalıştırma (tarama + yükleme)
+python InflationItems/Codes/Marketplace/PttAvm/run_daily.py
+
+# taramayı atla, bugünün yerel dosyalarını yükle
+python InflationItems/Codes/Marketplace/PttAvm/run_daily.py --upload-only
+```
+
+Hedef repo varsayılan olarak `InflationResearchStudy/InflationResearchStudy` (`PTTAVM_HF_REPO` ortam
+değişkeniyle değişir); `hf auth login` ile giriş yapılmış olmalı. Tarama sürerken aynı günün CSV'lerini
+yeniden yazar: çalışırken `run_daily.py`yi elle ikinci kez başlatmayın.
+
 ## Ölçülen çalıştırma (2026-11-27, geliştirici PC'si)
 
 | Çalıştırma | İstek | Süre | Satır | Dosya |
 |---|---|---|---|---|
-| varsayılan (Elektronik + Foto & Kamera, `--max-pages 1`) | 1.503 | 6–9 s | 22.542 tekil (14.874'ü 08 sepetinde) | 6,5 MB |
+| `--electronics` (o günkü varsayılan, `--max-pages 1`) | 1.503 | 6–9 s | 22.542 tekil (14.874'ü 08 sepetinde) | 6,5 MB |
 | `--tech-only` | 1.163 | 5,5 s | 17.489 tekil (14.702'si sepette) | 5,3 MB |
 | `--max-pages 0` (tek yaprak, 767 ürünlük kategori) | 25 | 0,3 s | 554 tekil | 180 KB |
 
@@ -141,15 +185,34 @@ bilgisayar 705, cep telefonu 545, diğer iletişim 367, televizyon 355, sepet d�
 
 ## Çıktı
 
-`InflationItems/Datas/Marketplace/PttAvm/pttavm_YYYY-MM-DD.csv`
+Ana grup başına bir dosya (2026-12-04'ten beri):
+
+```
+InflationItems/Datas/01_Food/PttAvm/pttavm_YYYY-MM-DD.csv
+InflationItems/Datas/03_Clothing/PttAvm/pttavm_YYYY-MM-DD.csv
+…
+InflationItems/Datas/13_Personal_Care/PttAvm/pttavm_YYYY-MM-DD.csv
+```
+
+Klasör adları üst repodaki düzenle aynı (`01_Food`, `02_Alcohol_Tobacco`, `03_Clothing`, `04_Housing`,
+`05_Furnishings`, `06_Health`, `07_Transport`, `08_Communication`, `09_Recreation`, `10_Education`,
+`11_Restaurants`, `12_Insurance`, `13_Personal_Care`). Sitede 02, 10, 11, 12'ye giren ürün yok; o
+dosyalar yazılmaz. `--output YOL` verilirse eskisi gibi tek dosya yazılır. Eski tek dosyalık bir
+çalıştırmayı istek atmadan bölmek için:
+
+```bash
+python InflationItems/Codes/Marketplace/PttAvm/scraper.py --split InflationItems/Datas/Marketplace/PttAvm/pttavm_2026-12-04_full.csv
+```
 
 ```
 product_name,price,category_number,sub_category_number,site_category,site_category_path,
 regular_price,discount_rate,product_id,url
 ```
 
-İlk dört kolon 08'in ortak düzeni; `price` sayı (TL), `category_number` her satırda 8,
-`sub_category_number` `tuik08.py`'deki 7 haneli kalem kodu (`0` = sepette değil).
+İlk dört kolon ortak düzen; `price` sayı (TL), `category_number` ana grup (1–13, dosyanın klasörüyle
+aynı), `sub_category_number` 7 haneli TÜİK kalem kodu, ilk iki hanesi `category_number`. Hiçbir zaman
+boş değil: ana gruba girip sepette karşılığı olmayan ürün (takı, biblo, matkap ucu…) `0` alır ve kendi
+grubunun dosyasında kalır. 2026-12-04 deneme taraması (87.571 satır): %77'si bir kaleme eşleşti, %23'ü `0`.
 
 ## Bilinen veri kusurları
 

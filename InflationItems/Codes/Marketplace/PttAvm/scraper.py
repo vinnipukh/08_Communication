@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PTT AVM (pttavm.com) electronics scraper — TÜİK 08 (Bilgi ve iletişim).
+"""PTT AVM (pttavm.com) whole-site scraper — TÜİK 08 (Bilgi ve iletişim) classification.
 
 Async rewrite of the JSON-only scraper: no browser, no cookie, no Cloudflare, just
 ``curl_cffi.AsyncSession`` against PTT AVM's own BFF (``https://bff.pttavm.com``).
@@ -29,8 +29,10 @@ How it works
    block) the four remaining sort orders are swept (each returns a disjoint window, 5 × 3.600 =
    18.000 per price point) and the cursor then steps one kuruş above the block and keeps walking.
    Without that step a leaf stopped at its first flat-price block (Kılıflar: 44.576 → 525.393 rows).
-4. **Classification** with ``tuik08.classify(name, leaf label)``; products outside the 08 basket
-   get ``0``, exactly like the other 08 scrapers.
+4. **Classification** (``coicop.py``): the site's category path picks the COICOP division (1-13)
+   and the 7-digit item; electronics branches use ``tuik08.classify(name, leaf label)``. A product in
+   a division with no basket item gets ``0``. Each division goes to its own file,
+   ``Datas/<NN_Name>/PttAvm/pttavm_YYYY-MM-DD.csv`` (``--output`` = one file, ``--split`` re-splits one).
 
 Known API limits (measured 2026-11-27): ``page`` is **0-based**, ``size`` 1-72, ``page`` 0-49, so one
 query exposes at most ``size × 50`` products; facet counts over-report by ~25-35 % (unpublished
@@ -52,6 +54,7 @@ import asyncio
 import csv
 import logging
 import math
+import re
 import sys
 import time
 from collections import deque
@@ -63,6 +66,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "08_Communication"))
 import tuik08  # noqa: E402  (InflationItems/Codes/08_Communication/tuik08.py)
+import coicop  # noqa: E402  (same folder: site path -> COICOP division + item code)
 
 API_URL = "https://bff.pttavm.com"
 SEARCH_PATH = "/api/v1/search"
@@ -81,7 +85,27 @@ DEFAULT_MAX_PAGES = 1
 PROGRESS_EVERY = 30.0  # seconds between progress lines inside the page phase
 FILL_BATCH = 2000  # page tasks awaited at a time (keeps memory and Ctrl-C response tight)
 
-DEFAULT_ROOTS = ("elektronik-c-1", "fotograf-ve-kamera-c-7")
+# The site's 16 top-level categories (c-1..c-16, read from the homepage menu 2026-12-04). The facets
+# endpoint has no "all categories" node (an empty category is HTTP 400), so the whole site is these roots.
+DEFAULT_ROOTS = (
+    "elektronik-c-1",
+    "giyim-ve-aksesuar-c-2",
+    "taki-gozluk-ve-saat-c-3",
+    "kozmetik-ve-kisisel-bakim-c-4",
+    "anne-bebek-ve-oyuncak-c-5",
+    "hobi-ve-oyuncak-c-6",
+    "fotograf-ve-kamera-c-7",
+    "ev-dekorasyon-c-8",
+    "spor-ve-outdoor-c-9",
+    "supermarket-c-10",
+    "yapi-market-ve-bahce-c-11",
+    "otomobil-ve-motosiklet-c-12",
+    "pet-shop-c-13",
+    "ofis-ve-kirtasiye-c-14",
+    "kitap-c-15",
+    "film-muzik-ve-oyun-c-16",
+)
+ELECTRONICS_ROOTS = ("elektronik-c-1", "fotograf-ve-kamera-c-7")
 TECH_ROOTS = (
     "bilgisayar-ve-tablet-c-17",
     "telefon-ve-aksesuar-c-20",
@@ -92,9 +116,8 @@ TECH_ROOTS = (
 SORTS = ("relevance", "price_asc", "price_desc", "newest", "best_seller")
 TIE_SORTS = SORTS
 
-OUTPUT_DIR = (
-    Path(__file__).resolve().parents[4] / "InflationItems" / "Datas" / "Marketplace" / "PttAvm"
-)
+DATAS_DIR = Path(__file__).resolve().parents[3] / "Datas"
+STORE = "PttAvm"
 COLUMNS = tuik08.COLUMNS + [
     "site_category",
     "site_category_path",
@@ -332,12 +355,15 @@ def product_row(product: dict, leaf_label: str) -> dict | None:
     # The API's own "discountRate" is always 0 in listings; derive it from the two prices.
     discount_rate = round((regular - price) / regular * 100, 1) if regular and regular > price else 0
 
-    return tuik08.with_category(
-        name,
-        price,
-        tuik08.classify(name, site_category),
+    path_text = " > ".join(path_names)
+    division, code = coicop.classify(name, site_category, path_text)
+    return dict(
+        product_name=name,
+        price=price,
+        category_number=division,
+        sub_category_number=code,
         site_category=site_category,
-        site_category_path=" > ".join(path_names),
+        site_category_path=path_text,
         regular_price=regular,
         discount_rate=discount_rate,
         product_id=product.get("id") or "",
@@ -345,27 +371,55 @@ def product_row(product: dict, leaf_label: str) -> dict | None:
     )
 
 
-class RowStore:
-    """Collected rows: kept in memory (then sorted) or streamed straight into the CSV.
+def division_path(division: int, day: str, suffix: str = "") -> Path:
+    """``Datas/<NN_Name>/PttAvm/pttavm_<day><suffix>.csv`` (one file per COICOP division)."""
+    return DATAS_DIR / coicop.folder(division) / STORE / f"pttavm_{day}{suffix}.csv"
 
-    A full TÜİK 08 crawl is ~3 M rows; holding those as dicts costs ~3 GB, so ``--stream`` writes
-    and flushes each row as it arrives. Deduplication still needs the set of product ids.
+
+class RowStore:
+    """Collected rows, one CSV per COICOP division (or a single CSV when ``single`` is given).
+
+    In memory the rows are sorted at the end; with ``stream`` each row is written and flushed as it
+    arrives (a whole-site crawl is ~12 M rows, far too many dicts to hold). Deduplication by
+    product id needs only the id set.
     """
 
     FLUSH_EVERY = 5000
 
-    def __init__(self, path: Path | None, stream: bool = False):
-        self.path = path
+    def __init__(self, day: str, suffix: str = "", stream: bool = False, single: Path | None = None):
+        self.day = day
+        self.suffix = suffix
         self.stream = stream
+        self.single = single
         self._rows: dict[str, dict] = {}
         self._seen: set[str] = set()
-        self._handle = None
-        self._writer = None
+        self._files: dict[object, tuple] = {}  # key -> (handle, writer)
         self._pending = 0
         self.count = 0
+        self.by_division: dict[int, int] = {}
+        self.by_item: dict[str, int] = {}
 
     def __len__(self) -> int:
         return self.count
+
+    def path_for(self, division: int) -> Path:
+        return self.single if self.single is not None else division_path(division, self.day, self.suffix)
+
+    def paths(self) -> list[Path]:
+        if self.single is not None:
+            return [self.single]
+        return [division_path(d, self.day, self.suffix) for d in sorted(self.by_division)]
+
+    def _writer(self, division: int):
+        key = "single" if self.single is not None else division
+        if key not in self._files:
+            path = self.path_for(division)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handle = path.open("w", encoding="utf-8-sig", newline="")
+            writer = csv.DictWriter(handle, fieldnames=COLUMNS, extrasaction="ignore")
+            writer.writeheader()
+            self._files[key] = (handle, writer)
+        return self._files[key][1]
 
     def add(self, row: dict) -> bool:
         key = row["product_id"] or row["url"]
@@ -373,34 +427,33 @@ class RowStore:
             return False
         self._seen.add(key)
         self.count += 1
+        division = int(row["category_number"])
+        self.by_division[division] = self.by_division.get(division, 0) + 1
+        code = row["sub_category_number"]
+        self.by_item[code] = self.by_item.get(code, 0) + 1
         if not self.stream:
             self._rows[key] = row
             return True
-        if self._writer is None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._handle = self.path.open("w", encoding="utf-8-sig", newline="")
-            self._writer = csv.DictWriter(self._handle, fieldnames=COLUMNS, extrasaction="ignore")
-            self._writer.writeheader()
-        self._writer.writerow(row)
+        self._writer(division).writerow(row)
         self._pending += 1
         if self._pending >= self.FLUSH_EVERY:
-            self._handle.flush()
+            for handle, _ in self._files.values():
+                handle.flush()
             self._pending = 0
         return True
 
     def finish(self) -> None:
-        if self.stream:
-            if self._handle is not None:
-                self._handle.close()
-                self._handle = None
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        ordered = sorted(self._rows.values(), key=lambda row: (row["sub_category_number"], row["product_name"]))
-        with self.path.open("w", encoding="utf-8-sig", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=COLUMNS, extrasaction="ignore")
-            writer.writeheader()
-            writer.writerows(ordered)
-        self._rows.clear()
+        if not self.stream:
+            ordered = sorted(
+                self._rows.values(),
+                key=lambda row: (row["category_number"], row["sub_category_number"], row["product_name"]),
+            )
+            for row in ordered:
+                self._writer(int(row["category_number"])).writerow(row)
+            self._rows.clear()
+        for handle, _ in self._files.values():
+            handle.close()
+        self._files.clear()
 
 
 def collect_page(
@@ -600,6 +653,40 @@ async def crawl(api: AsyncApi, leaves: dict[str, dict], args: argparse.Namespace
     return store
 
 
+def log_summary(store: "RowStore") -> None:
+    in_basket = sum(c for code, c in store.by_item.items() if code != coicop.NOT_IN_BASKET)
+    log.info("Products: %d unique (%d matched to a basket item, %d with sub_category_number 0)",
+             len(store), in_basket, len(store) - in_basket)
+    for division, count in sorted(store.by_division.items()):
+        log.info("  %-18s %9d", coicop.folder(division), count)
+
+
+def split_existing(source: Path, single: Path | None) -> int:
+    """Re-classify a single PTT AVM CSV (e.g. a pre-2026-12-04 whole-site run) into division files.
+
+    The rows already carry name, leaf label and path, so no request is needed. The day comes from
+    the file name (``pttavm_YYYY-MM-DD*.csv``).
+    """
+    match = re.search(r"(\d{4}-\d{2}-\d{2})", source.name)
+    if not match:
+        log.error("No YYYY-MM-DD in %s; cannot name the division files.", source.name)
+        return 2
+    store = RowStore(match.group(1), stream=True, single=single)
+    started = time.time()
+    with source.open(encoding="utf-8-sig", newline="") as handle:
+        for row in csv.DictReader(handle):
+            division, code = coicop.classify(row["product_name"], row["site_category"], row["site_category_path"])
+            row["category_number"], row["sub_category_number"] = division, code
+            store.add(row)
+            if store.count % 1_000_000 == 0:
+                log.info("  %d rows (%.0f s)", store.count, time.time() - started)
+    store.finish()
+    log_summary(store)
+    for path in store.paths():
+        log.info("Saved %s", path)
+    return 0
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Scrape PTT AVM electronics products into the daily TÜİK 08 CSV (async curl_cffi).",
@@ -617,6 +704,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="SLUG",
         help="Category slug to crawl, e.g. telefon-ve-aksesuar-c-20 (repeatable). "
         f"Default: {' + '.join(DEFAULT_ROOTS)}",
+    )
+    parser.add_argument(
+        "--electronics",
+        action="store_true",
+        help=f"Crawl only {' + '.join(ELECTRONICS_ROOTS)} (the default before 2026-12-04)",
     )
     parser.add_argument(
         "--tech-only",
@@ -661,7 +753,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--stream", action="store_true",
         help="Write rows as they arrive instead of sorting at the end (needed for multi-million-row runs)",
     )
-    parser.add_argument("--output", type=Path, default=None, help="CSV path override")
+    parser.add_argument(
+        "--output", type=Path, default=None,
+        help="Write one CSV here instead of one per COICOP division (Datas/<NN_Name>/PttAvm/)",
+    )
+    parser.add_argument(
+        "--split", type=Path, default=None, metavar="CSV",
+        help="No crawl: re-classify an existing single PTT AVM CSV into the division files and exit",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print the category plan and exit")
     parser.add_argument(
         "--plan-only", action="store_true",
@@ -679,6 +778,8 @@ async def run(args: argparse.Namespace) -> int:
         roots = tuple(args.category)
     elif args.tech_only:
         roots = TECH_ROOTS
+    elif args.electronics:
+        roots = ELECTRONICS_ROOTS
     else:
         roots = DEFAULT_ROOTS
 
@@ -708,28 +809,18 @@ async def run(args: argparse.Namespace) -> int:
                 print(f"  {node['count']:>8}  {bands:>2} strata  {slug:<45} {node['label']}")
             return 0
 
-        if args.output is not None:
-            output = args.output.expanduser()
-        else:
-            suffix = "_limit" if args.limit else ""
-            output = OUTPUT_DIR / f"pttavm_{date.today().isoformat()}{suffix}.csv"
-
-        store = RowStore(output, stream=args.stream)
-        if args.stream:
-            log.info("Streaming rows straight into %s (no in-memory sort)", output)
-        by_item: dict[str, int] = {}
-        in_basket = -1
+        suffix = "_limit" if args.limit else ""
+        single = args.output.expanduser() if args.output is not None else None
+        # A plan run never writes, so it must not open (and truncate) the daily files either.
+        store = RowStore(date.today().isoformat(), suffix, stream=args.stream and not args.plan_only, single=single)
+        if store.stream:
+            log.info("Streaming rows straight into the division CSVs (no in-memory sort)")
         try:
             await crawl(api, leaves, args, store)
             if args.plan_only:
                 # A plan run only measures the work; writing its probe rows would clobber the
                 # daily CSV with a 72-row file (it did, 2026-11-27).
                 return 0
-            # count before finish(): the in-memory path clears the rows once the CSV is written
-            if not store.stream:
-                for row in store._rows.values():
-                    by_item[row["sub_category_number"]] = by_item.get(row["sub_category_number"], 0) + 1
-                in_basket = sum(c for code, c in by_item.items() if code != tuik08.NOT_IN_BASKET)
         finally:
             if not args.plan_only:
                 store.finish()
@@ -737,13 +828,7 @@ async def run(args: argparse.Namespace) -> int:
         if not len(store):
             log.error("No product collected.")
             return 1
-        if in_basket >= 0:
-            log.info("Products: %d unique (%d in the 08 basket, %d outside)",
-                     len(store), in_basket, len(store) - in_basket)
-            for code, count in sorted(by_item.items(), key=lambda item: -item[1]):
-                log.info("  %-8s %6d", code, count)
-        else:
-            log.info("Products: %d unique (streamed, item breakdown not counted)", len(store))
+        log_summary(store)
 
         stats = api.snapshot()
         elapsed = time.time() - started
@@ -754,7 +839,8 @@ async def run(args: argparse.Namespace) -> int:
             " ".join(f"{code}x{n}" for code, n in sorted(stats["status"].items())),
             stats["p95_ms"],
         )
-        log.info("Saved %s", output)
+        for path in store.paths():
+            log.info("Saved %s", path)
         return 0
     finally:
         await api.close()
@@ -763,6 +849,8 @@ async def run(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
+    if args.split is not None:
+        return split_existing(args.split.expanduser(), args.output.expanduser() if args.output else None)
     try:
         return asyncio.run(run(args))
     except KeyboardInterrupt:

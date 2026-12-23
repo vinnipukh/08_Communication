@@ -113,6 +113,48 @@ PROGRESS_EVERY = 30.0  # seconds between progress lines inside the page phase
 FILL_BATCH = 200  # page tasks awaited at a time (keeps memory and Ctrl-C response tight)
 
 OUTPUT_DIR = Path(__file__).resolve().parents[4] / "InflationItems" / "Datas" / "Marketplace" / "n11"
+
+# TÜİK 03 (clothing) preset: n11 leaf -> 7-digit COICOP item code. The leaf slug already names the garment,
+# so the code comes from the leaf, not from keywords. Children/infants, big sizes, tesettür, fantasy
+# wear and accessories (except socks/belt/scarf) are left out: no 0312 item of theirs is sampled here.
+_W = "/kadin-giyim-aksesuar/"
+_M = "/erkek-giyim-aksesuar/"
+CLOTHING_CODES: dict[str, str] = {
+    **{_W + s: "0312213" for s in ("elbise", "abiye-elbise")},
+    **{_W + s: "0312222" for s in ("bluz", "kadin-gomlek")},
+    **{_W + s: "0312216" for s in ("kadin-pantolon", "kadin-jean", "tayt", "kadin-sort")},
+    **{_W + s: "0312219" for s in ("kadin-kazak", "kadin-suveter")},
+    _W + "kadin-hirka": "0312217",
+    **{_W + s: "0312224" for s in ("kadin-tisort", "crop-top")},
+    **{_W + "kadin-etek/" + s: "0312215" for s in ("diz-boyu-etek", "mini-etek", "uzun-etek")},
+    _W + "esofman-ve-sweatshirt/sweatshirt": "0312223",
+    _W + "esofman-ve-sweatshirt/esofman-alti": "0312230",
+    **{_W + "ic-giyim-ve-uyku-giyim/" + s: "0312235" for s in ("kadin-pijama-takimi", "kadin-pijama-alti", "kadin-pijama-ustu")},
+    **{_W + "ic-giyim-ve-uyku-giyim/" + s: "0312238" for s in ("kulot-string-tanga", "sutyen", "atlet-fanila-body")},
+    _W + "kadin-aksesuar/kadin-corap": "0312243",
+    **{_W + "dis-giyim/" + s: "0312214" for s in ("kadin-ceket", "kadin-yelek")},
+    **{_W + "dis-giyim/" + s: "0312205" for s in ("mont", "deri-mont-ceket", "kadin-parka", "kadin-panco", "kadin-yagmurluk-ruzgarlik")},
+    **{_W + "dis-giyim/" + s: "0312204" for s in ("kaban", "kadin-palto", "trenckot-ve-yagmurluk")},
+    _W + "kadin-aksesuar/fular-ve-sal": "0313110",
+    _M + "tisort-atlet": "0312117",
+    _M + "gomlek": "0312115",
+    _M + "takim-elbise": "0312108",
+    **{_M + "erkek-dis-giyim/" + s: "0312105" for s in ("erkek-mont", "deri-mont", "yagmurluk")},
+    **{_M + "erkek-dis-giyim/" + s: "0312109" for s in ("erkek-ceket", "yelek")},
+    _M + "erkek-dis-giyim/erkek-pardesu-trenckot": "0312104",
+    _M + "esofman-sweatshirt/sweatshirt": "0312116",
+    _M + "esofman-sweatshirt/esofman-alti": "0312120",
+    **{_M + "triko/" + s: "0312112" for s in ("kazak", "hirka")},
+    **{_M + "pantolon-sort/" + s: "0312110" for s in ("spor-pantolon", "erkek-jean", "erkek-sort")},
+    **{_M + "erkek-ic-giyim-ve-uyku-giyim/" + s: "0312126" for s in ("boxer-slip-kulot", "atlet-fanila", "erkek-kulot", "erkek-slip")},
+    **{_M + "erkek-ic-giyim-ve-uyku-giyim/" + s: "0312122" for s in ("erkek-pijama-takimi", "erkek-pijama-alti", "erkek-pijama-ustu")},
+    _M + "erkek-aksesuar/erkek-corap": "0312131",
+    _M + "erkek-aksesuar/erkek-kemer": "0313108",
+}
+CLOTHING_SORTS = ("NUMARA11", "SALES_VOLUME", "REVIEWS", "PRICE_LOW", "PRICE_HIGH")
+CLOTHING_OUTPUT_DIR = Path(__file__).resolve().parents[4] / "InflationItems" / "Datas" / "03_Clothing" / "n11"
+PANEL_PATH = Path(__file__).resolve().parent / "clothing_panel.csv"
+PANEL_COLUMNS = ["product_id", "sub_category_number", "price_at_entry", "url", "product_name", "entry_date", "status", "retired_date"]
 COLUMNS = tuik08.COLUMNS + [
     "site_category",
     "site_category_path",
@@ -526,7 +568,7 @@ def product_row(item: dict, leaf_label: str) -> dict | None:
     return tuik08.with_category(
         name,
         price,
-        tuik08.classify(name, site_category or leaf_label),
+        CLOTHING_CODES.get(leaf_label) or tuik08.classify(name, site_category or leaf_label),
         site_category=site_category,
         site_category_path=" > ".join(path_names) or site_category,
         regular_price=regular,
@@ -875,10 +917,178 @@ def plan_leaves(args: argparse.Namespace) -> tuple[list[tuple[str, str, int]], b
         # A leading slash is optional: Git Bash rewrites "/foo" into a Windows path before Python sees it.
         urls = ["/" + url.strip().lstrip("/") for url in args.category]
         return [(url, args.category_label or url.rsplit("/", 1)[-1], 0) for url in urls], False
+    if args.clothing:
+        return [(url, url, 0) for url in CLOTHING_CODES], False
     if not args.full_tree:
         return [(url, label, 0) for url, label in TUIK08_LEAVES], False
     roots = TECH_ROOTS if args.tech_only else TECH_ROOTS + NON_TECH_ROOTS
     return [(url, label, 0) for url, label in roots], True
+
+
+def _pick_spread(group: list[dict], n: int, rng) -> list[dict]:
+    """n listings from group: one random pick from each of n equal-count price slices."""
+    group = sorted(group, key=lambda r: float(r["price"]))
+    n = min(n, len(group))
+    return [rng.choice(group[k * len(group) // n : (k + 1) * len(group) // n]) for k in range(n)]
+
+
+def load_panel() -> list[dict]:
+    with PANEL_PATH.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    for row in rows:
+        row["entry_date"] = row.get("entry_date") or "2026-12-05"
+        row["status"] = row.get("status") or "active"
+        row["retired_date"] = row.get("retired_date") or ""
+    return rows
+
+
+def save_panel(rows: list[dict]) -> None:
+    with PANEL_PATH.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=PANEL_COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def load_pool(path: Path | None) -> dict[str, list[dict]]:
+    """Candidate listings per item code: the newest *_full.csv full crawl (or --pool)."""
+    if path is None:
+        found = sorted(CLOTHING_OUTPUT_DIR.glob("n11_*_full.csv"))
+        if not found:
+            return {}
+        path = found[-1]
+    with path.expanduser().open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    pool: dict[str, list[dict]] = {}
+    for row in rows:
+        pool.setdefault(row["sub_category_number"], []).append(row)
+    log.info("Pool %s: %d listings, %d item codes", path.name, len(rows), len(pool))
+    return pool
+
+
+def _entry(row: dict, today: str) -> dict:
+    return {"product_id": row["product_id"], "sub_category_number": row["sub_category_number"],
+            "price_at_entry": row["price"], "url": row["url"], "product_name": row["product_name"],
+            "entry_date": today, "status": "active", "retired_date": ""}
+
+
+def build_panel(args: argparse.Namespace) -> int:
+    """Pick a fixed clothing panel from a full crawl CSV: --per-code products per item code,
+    one per price slice (seeded, so the same CSV gives the same panel). No network.
+
+    Also writes the CSV's day-0 rows of the panel as the dated daily file."""
+    import random
+
+    source = args.build_panel.expanduser()
+    stamp = re.search(r"\d{4}-\d{2}-\d{2}", source.name)
+    day = stamp.group(0) if stamp else date.today().isoformat()
+    with source.open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    by_code: dict[str, list[dict]] = {}
+    for row in rows:
+        by_code.setdefault(row["sub_category_number"], []).append(row)
+    rng = random.Random(20261205)
+    picked: list[dict] = []
+    for code, group in sorted(by_code.items()):
+        chosen = _pick_spread(group, args.per_code, rng)
+        picked.extend(chosen)
+        log.info("  %s: %d of %d listings", code, len(chosen), len(group))
+    PANEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    save_panel([_entry(r, day) for r in picked])
+    output = CLOTHING_OUTPUT_DIR / f"n11_{day}.csv"
+    store = RowStore(output)
+    for r in picked:
+        store.add({k: r.get(k, "") for k in COLUMNS})
+    store.finish()
+    log.info("Panel: %d products -> %s ; day-0 rows -> %s", len(picked), PANEL_PATH.name, output)
+    return 0
+
+
+async def run_panel(api: AsyncN11Api, args: argparse.Namespace, store: RowStore) -> tuple[int, list[dict]]:
+    """Daily panel run: top up to --per-code products per item, re-fetch every active product by id
+    (q=<id>, one request each), retire products n11 no longer lists and replace each with the
+    nearest-priced unused listing of the same item. Returns (found, missing/failed)."""
+    import random
+
+    today = date.today().isoformat()
+    panel = load_panel()
+    in_panel = {r["product_id"] for r in panel}
+    pool = load_pool(args.pool)
+    rng = random.Random(int(today.replace("-", "")))
+
+    # 1) top-up: new members enter today with their price of today as the base
+    for code in sorted({r["sub_category_number"] for r in panel}):
+        active = sum(1 for r in panel if r["sub_category_number"] == code and r["status"] == "active")
+        need = args.per_code - active
+        if need <= 0 or code not in pool:
+            continue
+        free = [r for r in pool[code] if r["product_id"] not in in_panel]
+        for row in _pick_spread(free, need, rng):
+            panel.append(_entry(row, today))
+            in_panel.add(row["product_id"])
+        log.info("  top-up %s: %d -> %d active", code, active, min(args.per_code, active + len(free)))
+
+    deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes > 0 else None
+    found = 0
+    failed: list[dict] = []
+
+    async def lookup(entry: dict) -> bool | None:
+        """True found (row stored), False n11 does not list it, None blocked/failed/out of time."""
+        nonlocal found
+        if deadline and time.monotonic() > deadline:
+            return None
+        payload = await api.get({"q": entry["product_id"], "withProduct": "true", "pg": 1})
+        if payload is None:
+            return None
+        for item in items_of(payload):
+            if str(item.get("id")) == entry["product_id"]:
+                row = product_row(item, "")
+                if row is None:
+                    return False
+                row["sub_category_number"] = entry["sub_category_number"]
+                row["category_number"] = tuik08.category_number(entry["sub_category_number"])
+                store.add(row)
+                found += 1
+                if entry["entry_date"] == today:
+                    entry["price_at_entry"] = row["price"]
+                return True
+        return False
+
+    missing: list[dict] = []
+    try:
+        todo = [r for r in panel if r["status"] == "active"]
+        for attempt in (1, 2):
+            failed.clear()
+            for start in range(0, len(todo), 200):
+                results = await asyncio.gather(*[lookup(e) for e in todo[start : start + 200]])
+                for entry, ok in zip(todo[start : start + 200], results):
+                    if ok is False:
+                        missing.append(entry)
+                    elif ok is None:
+                        failed.append(entry)
+                log.info("[panel try %d] %d/%d done · %d found · %d missing · %d failed",
+                         attempt, min(start + 200, len(todo)), len(todo), found, len(missing), len(failed))
+            if not failed:
+                break
+            todo = list(failed)
+
+        # 3) retire what n11 no longer lists, replace with the nearest-priced unused listing of the item
+        replaced = 0
+        for entry in missing:
+            entry["status"], entry["retired_date"] = "retired", today
+            price = float(entry["price_at_entry"] or 0)
+            cands = sorted((r for r in pool.get(entry["sub_category_number"], []) if r["product_id"] not in in_panel),
+                           key=lambda r: abs(float(r["price"]) - price))[:5]
+            for cand in cands:
+                new = _entry(cand, today)
+                in_panel.add(cand["product_id"])
+                if await lookup(new):
+                    panel.append(new)
+                    replaced += 1
+                    break
+        log.info("Retired %d, replaced %d", len(missing), replaced)
+    finally:
+        save_panel(panel)
+    return found, missing + failed
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -894,6 +1104,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Category URL path to crawl, e.g. bilgisayar/dizustu-bilgisayar (repeatable; the leading "
              "slash is optional and is added back). Default: the curated TÜİK 08 leaf list",
     )
+    parser.add_argument(
+        "--clothing", action="store_true",
+        help="TÜİK 03 preset: the men's/women's garment leaves (CLOTHING_CODES), 5 sorts, output in "
+             "Datas/03_Clothing/n11/. Combine with --max-pages N and --max-minutes M",
+    )
+    parser.add_argument("--panel", action="store_true",
+                        help="Daily clothing run: re-fetch the fixed panel (clothing_panel.csv) by product id")
+    parser.add_argument("--build-panel", type=Path, default=None, metavar="FULL_CSV",
+                        help="Build the clothing panel from a full --clothing crawl CSV (no network)")
+    parser.add_argument("--per-code", type=int, default=180, help="Panel products per item code (default: 180)")
+    parser.add_argument("--pool", type=Path, default=None, metavar="FULL_CSV",
+                        help="Candidate pool for panel top-up/replacement (default: newest Datas/03_Clothing/n11/*_full.csv)")
     parser.add_argument("--category-label", default="", help="Classification hint for --category runs")
     parser.add_argument(
         "--full-tree", action="store_true",
@@ -935,7 +1157,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--quiet", action="store_true", help="No progress bars")
     args = parser.parse_args(argv)
 
-    if args.sorts in ("all", "ALL"):
+    if args.clothing and args.sorts in ("default", ""):
+        args.sorts = CLOTHING_SORTS
+    elif args.sorts in ("all", "ALL"):
         args.sorts = tuple(SORTS)
     elif args.sorts in ("default", ""):
         args.sorts = DEFAULT_SORTS
@@ -952,6 +1176,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 async def run(args: argparse.Namespace) -> int:
     started = time.time()
+    if args.build_panel:
+        return build_panel(args)
     api = AsyncN11Api(
         workers=args.workers,
         rate_limit=args.rate_limit,
@@ -959,6 +1185,22 @@ async def run(args: argparse.Namespace) -> int:
         auth=args.auth,
     )
     try:
+        if args.panel:
+            await api.warmup()
+            output = args.output.expanduser() if args.output else CLOTHING_OUTPUT_DIR / f"n11_{date.today().isoformat()}.csv"
+            store = RowStore(output)
+            try:
+                found, missing = await run_panel(api, args, store)
+            finally:
+                store.finish()
+            stats = api.snapshot()
+            log.info("Panel: %d found, %d missing/failed · %d requests · %s",
+                     found, len(missing), stats["requests"],
+                     " ".join(f"{c}x{n}" for c, n in sorted(stats["status"].items(), key=lambda kv: str(kv[0]))))
+            for e in missing[:50]:
+                log.info("  missing %s %s %s", e["product_id"], e["sub_category_number"], e["product_name"][:60])
+            log.info("Saved %s", output)
+            return 0 if found else 1
         leaves, walk = plan_leaves(args)
         if walk:
             roots = tuple((url, label) for url, label, _ in leaves)
@@ -990,7 +1232,7 @@ async def run(args: argparse.Namespace) -> int:
             output = args.output.expanduser()
         else:
             suffix = "_limit" if args.limit else ""
-            output = OUTPUT_DIR / f"n11_{date.today().isoformat()}{suffix}.csv"
+            output = (CLOTHING_OUTPUT_DIR if args.clothing else OUTPUT_DIR) / f"n11_{date.today().isoformat()}{suffix}.csv"
 
         store = RowStore(output, stream=args.stream)
         if args.stream:
