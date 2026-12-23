@@ -1180,3 +1180,33 @@ With the OCC rewrite the Teknosa daily CSV is ~40 MB (5 columns), under GitHub's
 pushes its CSV to `main` like the other 08 stores (`chore(data): teknosa_full scrape YYYY-MM-DD (server)`) and
 still mirrors it to Hugging Face (`HF_THIS=1`). The 2026-12-19 file (40.3 MB) was pushed manually right after
 the change. Growth note: 40 MB/day is ~1.2 GB/month in git history.
+
+## 3.28 Ankara VHO GWS check and Arnavutköy TLS chain (2026-12-23)
+
+The 2026-12-23 `rec_small` run failed after `ankara_vho` spent 15 min in the new `blockwait` loop, and
+`arnavutkoy` reported OK without writing `arnavutkoy_2026-12-23.csv`. Causes and fixes:
+
+- **Ankara VHO (`avho.org.tr`):** the LiteSpeed front end now answers HTML requests from the server IP
+  with a 200 **GWS** proof-of-work check page (`<title>Checking your browser</title>`, `P="/.gws-verify"`).
+  `blockwait` correctly classified it as a bot-check page and waited 31 s / 58 s / 112 s / 311 s / 622 s
+  until the 15 min group limit, but waiting can never clear a JS check. Static files are not challenged
+  (the tariff PDF and `/wp-sitemap.xml` still answer 200 to `curl_cffi` directly). The scraper now detects
+  the GWS page before `blockwait`, starts one headless Chrome (`undetected_chromedriver`, same pattern as
+  Milli Piyango) which loads the URL, waits for the redirect, and copies its cookies (`gws_verify`,
+  `_lscache_*`) into the `curl_cffi` session; a fresh `curl_cffi` request after that returned the real
+  homepage (435 kB) and tariff page (84 kB) from the server. Chrome is closed before OCR starts, so it does
+  not add to the OCR peak memory. Verified on the server: default OCR run parsed 155 rows (155/155 price cells
+  and 82/83 labels matching the text layer) and wrote `ankara_vho_2026-12-23.csv`.
+- **Arnavutköy (`spor.arnavutkoy.bel.tr`):** the certificate renewed on 2026-12-21 is issued by `RapidSSL G5
+  TLS RSA4096 SHA384 2022 CA1`, but the server still sends the old `RapidSSL TLS RSA CA G1` intermediate in
+  its chain; curl fails with `(60) unable to get local issuer certificate`. Following the İVHO pattern, the
+  scraper tries plain verification first, then reads the live leaf's AIA `caIssuers` URL
+  (`cacerts.digicert.com/RapidSSLG5TLSRSA4096SHA3842022CA1.crt`), downloads the intermediate with Chrome TLS
+  impersonation, verifies it against the certifi root (`DigiCert TLS RSA4096 Root G5`), and retries with a
+  temporary PEM bundle for this host only; certificate verification stays on. It now also exits 1 when no
+  facility links or no rows are collected, so `run_group.py` logs FAILED instead of silently reporting OK.
+  Verified on the server: all 12 facility pages parsed, 27 rows (0946201: 19, 0946203: 8), same counts as the
+  README, and `arnavutkoy_2026-12-23.csv` was written.
+
+Both scrapers were also run bounded from the developer PC first (`ankara_vho --extract text`: 155 rows, 4.0 s;
+`arnavutkoy --limit 2`: 9 rows).

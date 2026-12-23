@@ -54,7 +54,8 @@ failing, disable only that workflow.
 | 15:35 | 12:35 | TÜİK 09 shops (Petlebi, Toyzzshop, Petzzshop, Decathlon fitness + clothing, Zuhal Müzik) | — / `rec_shops` | `InflationItems/Codes/09_Recreation/run_group.py shops` | `InflationItems/Datas/09_Recreation/<Store>/*.csv` |
 | 19:45 | 16:45 | TÜİK 09 D&R (~85k rows, about an hour) | — / `rec_dr` | `InflationItems/Codes/09_Recreation/DR/dr_scraper.py` | `InflationItems/Datas/09_Recreation/DR/*.csv` |
 
-The four TÜİK 09 jobs (2026-10-31) need no browser. `run_group.py` bundles the short scrapers: each runs as its own
+The four TÜİK 09 jobs (2026-10-31) need no browser (Ankara VHO opens one short headless Chrome session only when
+the site's GWS check page appears). `run_group.py` bundles the short scrapers: each runs as its own
 process with its own time limit and a failing one does not stop the next (the job exits 1 and `log.txt` shows FAILED;
 the run log lists the failed scrapers). Worst case (every job hits its timeout: 45 / 120 / 240 / 240 min) the last job
 ends at 23:47. The Telegram summary is `daily_report.sh recreation` at 23:55. Paribu Cineverse is not scheduled

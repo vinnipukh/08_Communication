@@ -129,7 +129,7 @@ Bellek = USS (process'e özel bellek, Chrome alt process'leri dahil).
 | 10:00 | streaming (Netflix, Disney+, HBO Max, Amazon Prime, Apple TV+, YouTube Premium, Spotify, MUBI, TV+, Tivibu, GAİN, tabii) | ~1 dk | ~40 | ~300 MB (kısa Chrome) | 15 dk | tabii için tek seferlik headless Chrome |
 | 10:25 | repair (onarım: Apple, Samsung, Huawei, GSM İletişim) | ~30 dk | ~2.000 | düşük | 90 dk | yok |
 
-TÜİK 09 (eğlence, spor, kültür; 2026-10-31'den beri, tarayıcı yok) öğleden sonraki boş pencerede çalışır. 25 scraper'ın
+TÜİK 09 (eğlence, spor, kültür; 2026-10-31'den beri, normalde tarayıcı yok; Ankara VHO sitedeki GWS kontrolü çıkarsa bir kez kısa headless Chrome açar) öğleden sonraki boş pencerede çalışır. 25 scraper'ın
 çoğu kısa olduğu için `InflationItems/Codes/09_Recreation/run_group.py` ile gruplanır (her scraper ayrı süreç ve ayrı süre
 sınırı; biri patlarsa sıradaki yine çalışır, herhangi biri patlarsa grup 1 ile çıkar ve `log.txt`'de FAILED görünür,
 hangisi olduğu çalıştırma logunda `[group] failed scrapers: …` satırındadır). DR ayrı iştir. Süreler geliştirici PC'sinde
@@ -143,7 +143,7 @@ hangisi olduğu çalıştırma logunda `[group] failed scrapers: …` satırınd
 | 19:45 | rec_dr | D&R (TÜİK 09 kategorileri, `DR/dr_scraper.py`; 08'deki `dr` işi başka bir scraper) | ~65 dk | ~85 bin | 300 dk (285. dakikada kendisi durup eldekini yazar) |
 
 En kötü durumda (her iş timeout'a kadar) son iş 23:47'de biter; cleanup 00:30'da. Tepe RAM: OCR'lı Diyanet ~665 MB ve
-Ankara VHO ~604 MB (ağır olanlar; modeller pakette, indirme yok), diğer scraper'lar 50-100 MB civarı; işler üst üste
+Ankara VHO ~604 MB (ağır olanlar; modeller pakette, indirme yok; GWS için açılan Chrome OCR'dan önce kapanır), diğer scraper'lar 50-100 MB civarı; işler üst üste
 çalışmadığı için 1.9 GB'a sığar. Günlük çıktı ~14 MB (DR dahil), `export_data.sh` 09 verisini de paketler.
 Paribu Cineverse robots.txt fiyat sayfasını (`/biletleme/`) yasakladığı için dahil değildir.
 
