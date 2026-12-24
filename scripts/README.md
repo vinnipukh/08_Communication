@@ -20,7 +20,7 @@ What it does, in order:
    (untracked files are fine and never touched); otherwise pulls `origin/master` with
    `git pull --rebase`.
 3. Reads the files committed on `HEAD` under:
-   - `InflationItems/Datas/04_Housing` — except `Hepsiemlak` and `Emlakjet`
+   - `InflationItems/Datas/04_Housing` — except `Hepsiemlak` (Emlakjet is included)
    - `InflationItems/Datas/08_Communication`
    - `InflationItems/Datas/09_Recreation`
 

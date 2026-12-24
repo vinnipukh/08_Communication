@@ -4,7 +4,7 @@
 The sync is a one-way mirror of committed data from this repository to
 ``../InflationResearchStudy`` (override with ``--dest`` or ``IRS_DIR``):
 
-* categories: ``04_Housing`` (excluding ``Hepsiemlak`` and ``Emlakjet``),
+* categories: ``04_Housing`` (excluding ``Hepsiemlak`` only; Emlakjet is included),
   ``08_Communication`` and ``09_Recreation``
 * only files already committed on this repo's ``HEAD`` are considered
   (untracked / modified working-tree files are ignored)
@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 CATEGORIES = ("04_Housing", "08_Communication", "09_Recreation")
-EXCLUDED_STORES = {("04_Housing", "Hepsiemlak"), ("04_Housing", "Emlakjet")}
+EXCLUDED_STORES = {("04_Housing", "Hepsiemlak")}
 DATE_RE = re.compile(r"_(\d{4}-\d{2}-\d{2})\.csv$")
 REQUIRED_HEADER = {"product_name", "price", "category_number", "sub_category_number"}
 SOURCE_BRANCH = "main"
