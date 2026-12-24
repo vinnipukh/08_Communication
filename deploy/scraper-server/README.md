@@ -288,4 +288,6 @@ gelince `InflationItems/Codes/blockwait.py` ile bekler: 30 sn, 1, 2, 5, 10, 15 d
 sonra istekler arası beklemeyi uzatır. İşlem başına toplam bekleme bütçesi `.env`'de
 `BLOCK_WAIT_BUDGET_MIN` (varsayılan 45 dk); bitince istek eskisi gibi başarısız olur. Tam katalog Teknosa
 sunucusunda `BLOCK_WAIT_BUDGET_MIN=600`. Sparse checkout cone modunda değilse
-`git sparse-checkout add /InflationItems/Codes/blockwait.py` gerekir. Ayrıntı: `docs/TECH-STACK-SEARCH.md` §3.21.
+`git sparse-checkout add /InflationItems/Codes/blockwait.py` gerekir. Aynı şekilde 2026-12-24'ten beri
+kullanılan `InflationItems/Codes/tls_intermediate.py` için de `git sparse-checkout add
+/InflationItems/Codes/tls_intermediate.py` gerekir (ana sunucuda eklendi). Ayrıntı: `docs/TECH-STACK-SEARCH.md` §3.21 ve §3.29.

@@ -1224,4 +1224,6 @@ tried first; on a certificate error the issuer is read from the live leaf's AIA 
 and used in a temporary PEM bundle for the TCMB call only. Certificate verification stays on. The
 intermediate verification was checked live on the server, and both scrapers then ran against the live
 sites: Hisar Turizm wrote 738 rows (`hisar_turizm_2026-12-24.csv`), Diyanet wrote its 48 rows
-(`diyanet_2026-12-24.csv`).
+(`diyanet_2026-12-24.csv`); both files were pushed to `main` (`00c98b3`). The server's sparse checkout
+uses explicit file patterns, so the new shared helper had to be added with
+`git sparse-checkout add /InflationItems/Codes/tls_intermediate.py` (same as `blockwait.py`).
