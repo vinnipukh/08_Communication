@@ -17,6 +17,7 @@ from curl_cffi.requests.exceptions import RequestException
 
 sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if p.name == "Codes")))
 import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
+import tls_intermediate  # noqa: E402  (Codes/tls_intermediate.py: AIA intermediate fallback)
 
 
 logging.basicConfig(
@@ -55,6 +56,9 @@ DATA_DIR = (
 CULTURE_URL = "https://hisarturizm.com.tr/tum-kultur-turlari"
 UMRAH_URL = "https://hisarturizm.com.tr/umre-turlari"
 TCMB_URL = "https://www.tcmb.gov.tr/kurlar/today.xml"
+TCMB_HOST = "www.tcmb.gov.tr"
+# Fallback CA-issuers URL if the leaf certificate AIA cannot be read dynamically.
+TCMB_FALLBACK_INTERMEDIATE_URL = "http://cacerts.digicert.com/GeoTrustEVRSACAG2.crt"
 
 CATEGORY_NUMBER = "9"
 
@@ -434,6 +438,48 @@ def parse_decimal(number_text):
     return Decimal(value)
 
 
+def get_tcmb_response(session):
+    """TCMB XML; if the server omits its intermediate, add the authenticated AIA one."""
+    verify = True
+    try:
+        response = session.get(
+            TCMB_URL,
+            timeout=REQUEST_TIMEOUT,
+            verify=verify,
+        )
+    except RequestException as error:
+        if not tls_intermediate.is_certificate_error(error):
+            raise
+        logger.warning(
+            "TCMB certificate chain failed verification (%s); adding its authenticated intermediate",
+            str(error).splitlines()[0][:160],
+        )
+        verify = tls_intermediate.build_trust_bundle(
+            TCMB_HOST,
+            TCMB_FALLBACK_INTERMEDIATE_URL,
+            prefix="tcmb_trust_",
+        )
+        response = session.get(
+            TCMB_URL,
+            timeout=REQUEST_TIMEOUT,
+            verify=verify,
+        )
+
+    while blockwait.blocked(response):
+        if not blockwait.wait(
+            f"{TCMB_URL}: HTTP {response.status_code}",
+            response.headers.get("Retry-After"),
+        ):
+            break
+        response = session.get(
+            TCMB_URL,
+            timeout=REQUEST_TIMEOUT,
+            verify=verify,
+        )
+
+    return response
+
+
 def get_tcmb_rates(
     session,
     usd_override=None,
@@ -448,15 +494,7 @@ def get_tcmb_rates(
             "EUR": Decimal(str(eur_override)),
         }
 
-    while True:
-        response = session.get(
-            TCMB_URL,
-            timeout=REQUEST_TIMEOUT,
-        )
-
-        if not (blockwait.blocked(response) and blockwait.wait(
-                f"{TCMB_URL}: HTTP {response.status_code}", response.headers.get("Retry-After"))):
-            break
+    response = get_tcmb_response(session)
 
     response.raise_for_status()
 

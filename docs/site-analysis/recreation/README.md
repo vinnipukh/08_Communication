@@ -382,6 +382,12 @@ resulting bundle for ivho.org.tr only. The current PDF is found through VetArt's
 pages (the clinic page lists no prices itself; its images are only the booklet cover). Needs
 `cryptography`. Details: `InflationItems/Codes/09_Recreation/IVHO/README.md`.
 
+On 2026-12-24 TCMB (`www.tcmb.gov.tr`, used by Diyanet and Hisar Turizm for USD/TRY and EUR/TRY) briefly
+served a chain without its `GeoTrust EV RSA CA G2` intermediate, failing both scrapers with `unable to get
+local issuer certificate`. Both now use `InflationItems/Codes/tls_intermediate.py`: plain verification
+first, then the intermediate from the leaf's AIA `caIssuers` URL verified against a certifi root, in a
+temporary bundle for the TCMB request only; verification stays on.
+
 Not written: Armut (already scraped in 04/05/06), Leylek Vet/VetArt/Remedy (repeat the İstanbul
 chamber tariff), DüğünYardımcısı (weak), KonyaDüğün (down). Paribu Cineverse: a scraper was written and a
 3-cinema run worked (fixed per-cinema Tam/Öğrenci prices, e.g. Bolu 2D 325/300 TL), but robots.txt disallows

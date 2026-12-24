@@ -20,6 +20,7 @@ from urllib3.util.retry import Retry
 
 sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if p.name == "Codes")))
 import blockwait  # noqa: E402  (Codes/blockwait.py: gradual wait on 403/429/challenge)
+import tls_intermediate  # noqa: E402  (Codes/tls_intermediate.py: AIA intermediate fallback)
 
 
 logging.basicConfig(
@@ -72,6 +73,9 @@ DETAIL_LINK_PATTERN = re.compile(r'href="([^"]*/Detay/\d+/[^"]*)"', re.IGNORECAS
 PDF_LINK_PATTERN = re.compile(r'href="([^"]+\.pdf)"', re.IGNORECASE)
 
 TCMB_URL = "https://www.tcmb.gov.tr/kurlar/today.xml"
+TCMB_HOST = "www.tcmb.gov.tr"
+# Fallback CA-issuers URL if the leaf certificate AIA cannot be read dynamically.
+TCMB_FALLBACK_INTERMEDIATE_URL = "http://cacerts.digicert.com/GeoTrustEVRSACAG2.crt"
 
 REQUEST_TIMEOUT = 45
 
@@ -199,17 +203,41 @@ def normalize_text(value):
     return " ".join(str(value or "").replace("\xa0", " ").split()).strip()
 
 
+def get_tcmb_response(session):
+    """TCMB XML; if the server omits its intermediate, add the authenticated AIA one."""
+    try:
+        return get_blockwait(
+            session,
+            TCMB_URL,
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.exceptions.RequestException as error:
+        if not tls_intermediate.is_certificate_error(error):
+            raise
+        logger.warning(
+            "TCMB certificate chain failed verification (%s); adding its authenticated intermediate",
+            str(error).splitlines()[0][:160],
+        )
+        bundle = tls_intermediate.build_trust_bundle(
+            TCMB_HOST,
+            TCMB_FALLBACK_INTERMEDIATE_URL,
+            prefix="tcmb_trust_",
+        )
+        return get_blockwait(
+            session,
+            TCMB_URL,
+            timeout=REQUEST_TIMEOUT,
+            verify=bundle,
+        )
+
+
 def get_usd_try(session, override=None):
     if override is not None:
         rate = Decimal(str(override))
         logger.info("Using manual USD/TRY rate: %s", rate)
         return rate
 
-    response = get_blockwait(
-        session,
-        TCMB_URL,
-        timeout=REQUEST_TIMEOUT,
-    )
+    response = get_tcmb_response(session)
     response.raise_for_status()
 
     root = ET.fromstring(response.content)

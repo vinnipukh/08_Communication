@@ -1210,3 +1210,18 @@ The 2026-12-23 `rec_small` run failed after `ankara_vho` spent 15 min in the new
 
 Both scrapers were also run bounded from the developer PC first (`ankara_vho --extract text`: 155 rows, 4.0 s;
 `arnavutkoy --limit 2`: 9 rows).
+
+## 3.29 TCMB intermediate fallback for Diyanet and Hisar Turizm (2026-12-24)
+
+The 2026-12-24 `rec_small` run failed for both `diyanet` and `hisar`: each aborted at the TCMB
+`https://www.tcmb.gov.tr/kurlar/today.xml` exchange-rate request with `SSL: CERTIFICATE_VERIFY_FAILED
+... unable to get local issuer certificate` (requests: `SSLError`, curl_cffi: `CertificateVerifyError`
+`(60)`). TCMB's certificate is issued by `GeoTrust EV RSA CA G2` (signed by `DigiCert Global Root G2`,
+which certifi trusts); later the same day the host sent the full chain again and plain requests succeeded.
+Both scrapers now use the shared `InflationItems/Codes/tls_intermediate.py` helper: a plain request is
+tried first; on a certificate error the issuer is read from the live leaf's AIA `caIssuers` URL
+(fallback `cacerts.digicert.com/GeoTrustEVRSACAG2.crt`), downloaded, verified against a certifi root,
+and used in a temporary PEM bundle for the TCMB call only. Certificate verification stays on. The
+intermediate verification was checked live on the server, and both scrapers then ran against the live
+sites: Hisar Turizm wrote 738 rows (`hisar_turizm_2026-12-24.csv`), Diyanet wrote its 48 rows
+(`diyanet_2026-12-24.csv`).
