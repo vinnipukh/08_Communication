@@ -65,8 +65,10 @@ ends at 23:47. The Telegram summary is `daily_report.sh recreation` at 23:55. Pa
 
 | Where | When (Istanbul) | Jobs (`run_scraper.sh` names) | Output |
 |---|---|---|---|
-| Main cron server, end of `DEFAULT_QUEUE` in `bin/run_queue.sh` (queue usually ends ~06:30) | after the recreation jobs, ~1.5 h | `arcelik beko gurgencler vodafonemagaza appletr vestel turkcellpasaj monster casper ttemagaza itopya` | `InflationItems/Datas/08_Communication/<Store>/*.csv` (pushed to `main`) |
-| Separate no-root server (systemd user timer, `deploy/scraper-server/setup_user.sh`) | 01:00, up to 23 h | `teknosa_full` (whole catalogue, ~370k products) | Hugging Face dataset `InflationResearchStudy/InflationResearchStudy`, same path (`Teknosa/teknosa_YYYY-MM-DD.csv`); not pushed to GitHub (~120 MB) |
+| Main cron server, end of `DEFAULT_QUEUE` in `bin/run_queue.sh` (queue usually ends ~06:30) | after the recreation jobs, ~1.5 h | `arcelik beko gurgencler vodafonemagaza appletr vestel turkcellpasaj monster casper ttemagaza itopya teknosa_full` | `InflationItems/Datas/08_Communication/<Store>/*.csv` (pushed to `main`); `teknosa_full` whole catalogue (~370k products, ~40 MB CSV, ~19 min) is also mirrored to Hugging Face dataset `InflationResearchStudy/InflationResearchStudy`, same path |
+
+Teknosa's old separate no-root server (`.138`, systemd user timer via `setup_user.sh`) is idle with its timer off since
+the move to the main server on 2026-12-19.
 
 Not scheduled: Gaming.gen.tr (its API answers server IPs with a "Checking your browser" challenge; works from a home IP),
 Akakçe and Epey (too large for daily runs), Cimri (Cloudflare challenge), and the sites the study dropped
