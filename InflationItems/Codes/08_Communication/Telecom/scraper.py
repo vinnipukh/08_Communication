@@ -240,7 +240,13 @@ def turkcell(limit):
     f = Fetcher(TURKCELL)
     rows = []
     for path, both in TURKCELL_PAGES:
-        queries = turkcell_queries(f, path)
+        try:
+            queries = turkcell_queries(f, path)
+        except Blocked as e:
+            if "no packages after retries" in str(e):
+                log.warning("turkcell: skipping %s (%s)", path, e)
+                continue
+            raise
         if queries is None:
             log.warning("turkcell: %s is 404", path)
             continue
