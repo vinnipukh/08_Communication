@@ -39,10 +39,11 @@ downloaded.
    challenged. When that page is detected, one headless Chrome (`undetected_chromedriver`, closed
    before OCR) loads the URL until it redirects and its cookies are copied into the `curl_cffi`
    session. No challenge is solved in Python; if Chrome is unavailable the request fails.
-2. Every link to `/wp-content/uploads/YYYY/MM/*.pdf` on that page is a candidate. Since 2026-11 the
-   page shows each file as `<span>title</span><a>PDF görüntüle ↗</a>`, so the title is the `<span>`
-   in front of the link (the link text itself is used when there is no such span). Candidates whose
-   title or file name says "Çiftlik" (farm animals) are dropped; the title must say "Ev Hayvanları".
+2. Every link to `/wp-content/uploads/YYYY/MM/*.pdf` on that page is a candidate. Since 2026-12-23
+   the page shows each file as `<a class="avho-ut-link" href="...pdf" aria-label="PDF: title (yeni sekme)">PDF</a>`,
+   so the title comes from `aria-label` (with fallbacks to the preceding `<span>` used since 2026-11
+   and the link text itself). Candidates whose title or file name says "Çiftlik" (farm animals) are
+   dropped; the title must say "Ev Hayvanları".
 3. The tariff period comes from the title ("2026-2 Yılı", "2025/2 Yılı", "2026 Yılı" = first
    half). Only the one-page table ("Tablo" in the title or file name, e.g. "A3 Tablo") is used:
    the multi-page booklet of the same period has a different layout and is not parsed.

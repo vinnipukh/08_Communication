@@ -88,15 +88,16 @@ BROWSER_WAIT = 30
 # (deduplication, naming) but are not saved.
 CSV_COLUMNS = ["product_name", "price", "category_number", "sub_category_number"]
 
-# The page lists each file as `<span>2026-2 Yılı Ev Hayvanları ... (A3 Tablo)</span><a href=".pdf">PDF
-# görüntüle ↗</a>`: the title is the <span> in front of the link, not the link text (older layout:
-# the title was the link text itself).
+# The page lists each file as `<a class="avho-ut-link" href=".pdf" aria-label="PDF: 2026-2 Yılı Ev
+# Hayvanları ... (A3 Tablo) (yeni sekme)">PDF</a>` (since 2026-12-23); older layouts put the title
+# in a preceding `<span>` or in the link text itself.
 PDF_LINK_PATTERN = re.compile(
     r"(?:<span[^>]*>(?P<label>[^<]*)</span>\s*)?"
-    r'<a[^>]+href="(?P<href>[^"]*/wp-content/uploads/(?P<year>\d{4})/(?P<month>\d{2})/[^"]+\.pdf)"[^>]*>'
+    r'<a(?P<attrs>[^>]*href="(?P<href>[^"]*/wp-content/uploads/(?P<year>\d{4})/(?P<month>\d{2})/[^"]+\.pdf)"[^>]*)>'
     r"(?P<text>.*?)</a>",
     re.IGNORECASE | re.DOTALL,
 )
+ARIA_LABEL_PATTERN = re.compile(r'aria-label="([^"]*)"', re.IGNORECASE)
 # "2026-2 Yılı", "2025/2 Yılı", "2026 Yılı" (no half = first half of the year).
 PERIOD_PATTERN = re.compile(r"(20\d{2})\s*(?:[-/]\s*([12]))?\s*yil")
 
@@ -285,10 +286,17 @@ def choose_tariff_pdf(listing_html, allow_older=False):
         url = urljoin(BASE_URL, html.unescape(match.group("href")))
         text = normalize_text(html.unescape(re.sub(r"<[^>]+>", " ", match.group("text"))))
         label = normalize_text(html.unescape(match.group("label") or ""))
+        aria_match = ARIA_LABEL_PATTERN.search(match.group("attrs"))
+        aria_label = normalize_text(html.unescape(aria_match.group(1))) if aria_match else ""
+        if aria_label:
+            aria_label = re.sub(r"^PDF:\s*", "", aria_label, flags=re.IGNORECASE)
+            aria_label = re.sub(r"\s*\(yeni sekme\)\s*$", "", aria_label, flags=re.IGNORECASE)
 
-        # Title in front of the link when there is one; otherwise the link text is the title.
+        # Title from the preceding <span> or aria-label when present; otherwise the link text.
         if label:
             text = label
+        elif aria_label:
+            text = aria_label
 
         folded = fold_text(f"{text} {url.rsplit('/', 1)[-1]}")
 
