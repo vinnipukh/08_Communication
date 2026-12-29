@@ -595,6 +595,17 @@ only). The one-off conversion script was not added to the repository.
   `Iğdır/` and 24 to `İstanbul/` (district route -> province folder); `--max-listings 10` then `--resume`
   gave 10 + 40 rows in `İstanbul/test_province_folders.csv`, 50 unique `ilanId`, one header. Test files and
   the folders they created were deleted afterwards.
+- 50-page cap & recursive split (2026-12-26): Hepsiemlak started returning HTTP 403 (`"Siteye erişiminiz
+  engellenmiştir"`, not a Cloudflare challenge) for `page > 50` on all listing routes (observed on
+  `yenimahalle-kiralik?page=51` — 58 pages — and `istanbul-kiralik?page=51`; `cankaya-kiralik` at 178 pages
+  and `kecioren-kiralik` at 71 pages are also above 50). `SPLIT_PAGES` was lowered from 60 to `MAX_PAGES = 50`,
+  `SCOPE_JS` now reads child routes from `.he-footer-links__group` by level (`İlçeleri` → `Semtleri` →
+  `Mahalleleri`, skipping `Komşu ...` sibling groups), and `crawl_route` splits any route > 50 pages
+  recursively (provinces → districts → semts → neighborhoods), capping any unsplittable leaf route at 50 pages
+  and recovering pre-fix checkpoints stuck at `page=50` by re-fetching page 1 to split. Verified live
+  2026-12-26 (`--route ankara-kiralik --max-listings 50 --output test_yenimahalle_fix.csv`): `ankara-kiralik`
+  (513 pages) split into 21 districts, `yenimahalle-kiralik` (58 pages) split into 31 semts, wrote 50 unique
+  rows to `Ankara/test_yenimahalle_fix.csv` with 0 errors/challenges; test files deleted afterwards.
 
 ## 3.5 EPDK electricity tariff scraper (2026-10-28)
 
