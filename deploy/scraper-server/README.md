@@ -3,8 +3,9 @@
 Hedef sunucu: Ubuntu 22.04, 2 vCPU, 1.9 GB RAM, cron. Kod kaynağı:
 `InflationItems/Codes/08_Communication/` (upstream `TUGC3/InflationResearchStudy`
 commit `9cb747a`, 2026-09-22, sunucu için düzenlendi). 2026-10-28'den beri ayrıca TÜİK 04'ün
-GitHub runner IP'lerinden zaman aşımına düşen dört kaynağı: doğal gaz (İGDAŞ, Başkentgaz, İzmirgaz,
-`InflationItems/Codes/04_Housing/NaturalGas/`) ve İSKİ suyu (`InflationItems/Codes/04_Housing/Water/`).
+GitHub runner IP'lerinden zaman aşımına düşen kaynakları: doğal gaz (İGDAŞ, Başkentgaz, İzmirgaz,
+`InflationItems/Codes/04_Housing/NaturalGas/`), İSKİ suyu (2026-10-28) ve ASKİ suyu (2026-12-30,
+`InflationItems/Codes/04_Housing/Water/`).
 Diğer 04 kaynakları GitHub Actions'ta (`scraper_04_utilities.yml`).
 
 ## Sunucudaki yapı
@@ -120,6 +121,7 @@ Bellek = USS (process'e özel bellek, Chrome alt process'leri dahil).
 | 02:20 | dr | 1 dk | 1.345 | ~95 MB | 20 dk | yok |
 | 02:50 | naturalgas (TÜİK 04: İGDAŞ, Başkentgaz, İzmirgaz + bağlantı bedelleri) | ~0.5 dk (sunucu, 2026-10-28) | 15 | düşük | 15 dk | yok |
 | 03:15 | iski (TÜİK 04: İSKİ su birim fiyatları) | ~0.2 dk (sunucu, 2026-10-28) | 3 | düşük | 10 dk | yok |
+| kuyrukta iski'den sonra | aski (TÜİK 04: ASKİ su birim fiyatları; 2026-12-15'ten beri GitHub runner IP'lerinden zaman aşımı) | ~0.1 dk (2026-12-30) | 7 | düşük | 10 dk | yok |
 | 03:35 | beymen | 10.5 dk | 10.659 | 22 MB | 45 dk | sadece 403 gelirse |
 | 04:35 | vatan | ~19 dk (yavaşlatıldı, ~45 dk bekle) | 5.497 | ~105 MB | 120 dk | yok |
 | durduruldu (2026-11-30) | pttavm | ~0.2 dk (2026-11-27, geliştirici PC'si) | ~22.500 | ~60 MB | 30 dk | yok |
@@ -173,9 +175,11 @@ yılın Aralık fiyatlarını yazar (uyarı, hata değil).
 
 ## Telegram özeti
 
-`bin/daily_report.sh [tech|telecom|recreation] [YYYY-MM-DD]` günün `log.txt` satırlarını okur, her işin CSV satırlarını sayar
-ve dünküne göre %20+ düşüşü işaretler. `tech` 7 teknoloji işi (xiaomi dahil) + `naturalgas` + `iski`, `telecom` 4 telecom işi,
-`recreation` 4 TÜİK 09 işi (`rec_*`; telecom gibi her kaynak için satır sayısı ve düşüş uyarısı). `REPORT_DRY_RUN=1` iken
+`bin/daily_report.sh [tech|telecom|recreation|github] [YYYY-MM-DD]` günün `log.txt` satırlarını okur, her işin CSV satırlarını sayar
+ve dünküne göre %20+ düşüşü işaretler. `tech` 7 teknoloji işi (xiaomi dahil) + `naturalgas` + `iski` + `aski` ve sonundaki
+**GitHub Actions** bölümünü (Emlakjet ve 04 Utilities iş akışlarının son çalışma durumu, süresi ve `origin/main`'deki CSV kontrolü) içerir;
+`telecom` 4 telecom işi, `recreation` 4 TÜİK 09 işi (`rec_*`; telecom gibi her kaynak için satır sayısı ve düşüş uyarısı),
+`github` ise sadece GitHub Actions özetidir. `REPORT_DRY_RUN=1` iken
 mesajı göndermez, ekrana yazar (elle kontrol için). Sunucudaki `telegram-report-local` bloğuna bir kere şu satır eklenir
 (en kötü durumda son iş 23:47'de biter):
 
@@ -252,7 +256,7 @@ GIT_PUSH=1                # her scraper'dan sonra CSV'leri GitHub'a push'la (bin
 
 `GIT_PUSH=1` iken `run_scraper.sh` her işten sonra (kilit içindeyken) `bin/push_data.sh <isim>` çalıştırır:
 son başarılı push'tan (`.last_push`) beri yazılan CSV'leri (sadece `InflationItems/Datas/08_Communication/`, `InflationItems/Datas/09_Recreation/` ve
-`InflationItems/Datas/04_Housing/{IGDAS,Baskentgaz,Izmirgaz,ISKI}/`; diğer 04_Housing klasörlerini Actions veya
+`InflationItems/Datas/04_Housing/{IGDAS,Baskentgaz,Izmirgaz,ISKI,ASKI}/`; diğer 04_Housing klasörlerini Actions veya
 kişiler yazar, sunucu onlara dokunmaz) güncel `origin/main`'in üstüne geçici bir index ile
 commit'ler ve push'lar. Çalışma dizinine, sparse checkout'a ve yerel `main`'e dokunmaz; silmeleri hiç
 commit'lemez (`export_data.sh --delete` sadece sunucudan siler). Push başarısız olursa dosyalar bir sonraki

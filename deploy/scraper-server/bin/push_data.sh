@@ -19,6 +19,7 @@ DATA=(
   InflationItems/Datas/04_Housing/Baskentgaz
   InflationItems/Datas/04_Housing/Izmirgaz
   InflationItems/Datas/04_Housing/ISKI
+  InflationItems/Datas/04_Housing/ASKI
 )
 STAMP="$ROOT/.last_push"
 BRANCH=main

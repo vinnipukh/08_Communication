@@ -408,11 +408,20 @@ def tetik(client: Client) -> list[dict]:
         name = norm(html.unescape(p["name"]))
         if NOT_FIREWOOD.search(tr_lower(name)):
             continue
-        if not weight_kg(name):  # the 400 TL bags and bakery wood state no weight
-            log.info("Tetik %s (%s TL): no weight in the name, not written", name,
-                     int(p["prices"]["price"]) / 10 ** p["prices"]["currency_minor_unit"])
+        kg = weight_kg(name)
+        price = int(p["prices"]["price"]) / 10 ** p["prices"]["currency_minor_unit"]
+        if not kg:  # the 400 TL bags and bakery wood state no weight
+            log.info("Tetik %s (%s TL): no weight in the name, not written", name, price)
             continue
-        rows += tetik_rows(client.text(p["permalink"]), p["permalink"])
+        url = p["permalink"]
+        try:
+            rows += tetik_rows(client.text(url), url)
+        except RuntimeError as exc:
+            # Site dropped Product JSON-LD on 2026-12-22; WooCommerce Store API still has price & stock.
+            log.warning("Tetik %s (%s); falling back to Store API", url, exc)
+            rows.append(row(name, price, kg, handle=slug(url.rstrip("/").rsplit("/", 1)[-1]),
+                            product_type="Odun", source_url=url, province="İzmir",
+                            available=str(bool(p.get("is_in_stock"))).lower(), vat=""))
     return rows
 
 
@@ -469,6 +478,12 @@ STORES = {
 }
 
 
+# Paused from default runs: odunmarket.com returns Cloudflare HTTP 523 (origin unreachable)
+# continuously since 2026-12-10 and was out of stock since 2025-08. Still runnable with --store odunmarket.
+PAUSED_STORES = {"odunmarket"}
+DEFAULT_STORES = [s for s in STORES if s not in PAUSED_STORES]
+
+
 def day_path(store: str, day: str) -> Path:
     folder = STORES[store][0]
     return DATA_ROOT / folder / f"{folder.lower()}_{day}.csv"
@@ -485,7 +500,8 @@ def write_csv(path: Path, rows: list[dict], collected_at: str):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--store", nargs="+", choices=list(STORES), default=list(STORES), help="stores (default: all)")
+    ap.add_argument("--store", nargs="+", choices=list(STORES), default=DEFAULT_STORES,
+                    help="stores (default: active stores, excluding paused)")
     ap.add_argument("--delay", type=float, default=1.0, help="seconds between requests (jittered)")
     ap.add_argument("--output", default=None, help="write all rows to this CSV path instead of the store day files "
                                                    "(test runs)")

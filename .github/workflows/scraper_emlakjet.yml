@@ -67,11 +67,20 @@ jobs:
       # must not replace a good day's file.
       - name: Commit and push data
         if: ${{ always() }}
+        env:
+          START_URL: ${{ inputs.start_url }}
+          MAX_PAGES: ${{ inputs.max_pages_per_scope }}
         run: |
           f="InflationItems/Datas/04_Housing/Emlakjet/emlakjet_$(date +%F).csv"
-          if [ ! -f "$f" ] || [ "$(wc -l < "$f")" -lt 10000 ]; then
-            echo "No complete-enough CSV ($f), not committing."
-            exit 0
+          lines=0
+          [ -f "$f" ] && lines=$(wc -l < "$f")
+          if [ ! -f "$f" ] || [ "$lines" -lt 10000 ]; then
+            echo "No complete-enough CSV ($f: $lines lines), not committing."
+            if [ -n "$START_URL" ] || [ -n "$MAX_PAGES" ]; then
+              exit 0
+            fi
+            echo "::error::Emlakjet crawl incomplete ($lines lines < 10000); check parser/pagination."
+            exit 1
           fi
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"

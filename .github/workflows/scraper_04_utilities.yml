@@ -11,8 +11,8 @@ on:
         description: Space-separated subset (Electricity Water LPG RepairLabor Coal Firewood); empty = all
         required: false
 
-# Natural gas (İGDAŞ, Başkentgaz, İzmirgaz) and İSKİ water time out from GitHub runner IPs (every attempt, test run
-# 2026-10-28): they run on the cron server instead (deploy/scraper-server). Water here fetches ASKİ and İZSU only.
+# Natural gas (İGDAŞ, Başkentgaz, İzmirgaz), İSKİ water (2026-10-28) and ASKİ water (2026-12-15) time out from
+# GitHub runner IPs: they run on the cron server instead (deploy/scraper-server). Water here fetches İZSU only.
 
 permissions:
   contents: write
@@ -59,7 +59,7 @@ jobs:
             echo "::group::$s"
             start=$(date +%s)
             args=()
-            [ "$s" = Water ] && args=(--source aski izsu)  # İSKİ runs on the cron server
+            [ "$s" = Water ] && args=(--source izsu)  # İSKİ and ASKİ run on the cron server
             python -u "InflationItems/Codes/04_Housing/$s/scraper.py" "${args[@]}" 2>&1 | tee "logs/utilities_$s.log"
             rc=${PIPESTATUS[0]}
             echo "$s: exit $rc in $(( $(date +%s) - start )) s"

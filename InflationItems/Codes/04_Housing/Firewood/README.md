@@ -69,14 +69,16 @@ price is `indirimliFiyatiStr`, the sale price the buyer pays, VAT included (`kdv
 Written: Yuvarlak and Yarma Şömine Odunu. Left out: Tahta Parçası, Hazır Şömine Odun Paketi (bundle with kindling
 and matches), İsveç Ateşi, Flam Up pressed logs, pellet. **Every variant has been out of stock (`available` =
 false) since at least 2025-08, and its price has not changed since then. Treat it as a list price, not a market
-price.**
+price. Paused from default runs on 2026-12-30: the origin has returned Cloudflare HTTP 523 continuously since
+2026-12-10 (still runnable with `--store odunmarket`).**
 
 **Tetik Yakacak** (`tetik`, <https://tetikyakacak.com/odun-fiyatlari-izmir-toptan-odun-komur-satisi-izmir/>).
-WooCommerce. `wp-json/wc/store/v1/products?search=odun` lists the products, and the product page JSON-LD gives
-price and stock. Only **Meşe Odun 1 TON ŞÖMİNELİK VE SOBALIK** states a weight (13,000 TL = 13 TL/kg). Left out:
-"Sobalık / Şöminelik Meşe Odun" (400 TL, no weight), "Pidelik" and "Fırınlık Odun" (bakery wood, no unit).
-`vat_included`: the JSON-LD said `valueAddedTaxIncluded: "false"` up to the 2026-06-17 copy. The live page no
-longer states it, so the field is empty from 2026-10-28.
+WooCommerce. `wp-json/wc/store/v1/products?search=odun` lists the products; the product page JSON-LD is checked
+first and the Store API's `prices` / `is_in_stock` fields are used as fallback (from 2026-12-22 the product page
+stopped emitting `Product` JSON-LD). Only **Meşe Odun 1 TON ŞÖMİNELİK VE SOBALIK** states a weight (13,000 TL =
+13 TL/kg). Left out: "Sobalık / Şöminelik Meşe Odun" (400 TL, no weight), "Pidelik" and "Fırınlık Odun" (bakery
+wood, no unit). `vat_included`: the JSON-LD said `valueAddedTaxIncluded: "false"` up to the 2026-06-17 copy. The
+live page no longer states it, so the field is empty from 2026-10-28.
 
 **Yak Gelsin** (`yakgelsin`, <https://www.yakgelsin.com/tr/urunler/sobalik-odun>). Table "Ürün / Seçenek /
 Fiyat" with "KDV hariç ₺X, KDV dahil ₺Y" per option. The VAT-included price is written (`vat_included` = true).

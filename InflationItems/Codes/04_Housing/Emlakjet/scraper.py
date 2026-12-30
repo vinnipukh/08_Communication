@@ -48,7 +48,9 @@ ROOT_URL = f"{BASE}/kiralik-konut"
 PAGE_SIZE = 30
 BACKOFF = [2, 4, 6, 8, 10, 15]  # seconds waited after each failed/blocked request, then give up
 PAGE_CAP = 50  # the site stops serving pages beyond this per route
-NOT_PROVINCES = {"emlakcidan", "sahibinden", "kktc"}  # filters / non-Turkey route on the country page
+NOT_PROVINCES = {  # filters / non-Turkey routes linked on the country page
+    "emlakcidan", "esyali", "esyasiz", "kktc", "muteahhitten", "sahibinden",
+}
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DATA_DIR = REPO_ROOT / "InflationItems" / "Datas" / "04_Housing" / "Emlakjet"
@@ -119,8 +121,23 @@ class Client:
 
 
 def listing_count(soup: BeautifulSoup) -> int | None:
-    m = re.search(r"([\d.]+)\s+ilan bulundu", soup.get_text(" ", strip=True))
-    return int(m.group(1).replace(".", "")) if m else None
+    text = soup.get_text(" ", strip=True)
+    for pattern in (
+        r"([\d.]+)\s+ilan bulundu",
+        r"Ara\s*\(\s*([\d.]+)\s+ilan\s*\)",
+        r"([\d.]+)\s+ilan\s+içerisinde",
+    ):
+        m = re.search(pattern, text)
+        if m:
+            return int(m.group(1).replace(".", ""))
+    return None
+
+
+def pagination_pages(soup: BeautifulSoup) -> int:
+    """Highest `?sayfa=N` page linked on the page (fallback if the count text changes)."""
+    nums = [int(m.group(1)) for a in soup.find_all("a", href=True)
+            if (m := re.search(r"[?&]sayfa=(\d+)", a["href"]))]
+    return max(nums, default=1)
 
 
 def scope_links(soup: BeautifulSoup, slug: str) -> list[str]:
@@ -286,11 +303,15 @@ class Crawler:
         if level == "province":
             province = province_name(soup) or slug
         count = listing_count(soup)
-        pages = math.ceil(count / PAGE_SIZE) if count else 1
+        if count is not None:
+            pages = math.ceil(count / PAGE_SIZE) if count else 1
+        else:
+            pages = pagination_pages(soup)
+            log.warning("%s: listing count text not found, falling back to pagination (%d pages)", url, pages)
         children = []
         if level == "country":
             children = province_links(soup)
-        elif count and pages > PAGE_CAP and level in ("province", "sub") and slug.count("-") < 2:
+        elif ((count and pages > PAGE_CAP) or (count is None and pages >= PAGE_CAP)) and level in ("province", "sub") and slug.count("-") < 2:
             children = scope_links(soup, slug)
         if children:
             log.info("split %s (%s listings) into %d scopes", url, count, len(children))

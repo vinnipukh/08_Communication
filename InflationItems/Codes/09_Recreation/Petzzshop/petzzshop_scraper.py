@@ -127,6 +127,46 @@ def fetch_with_retry(call, description):
     return None
 
 
+def _resolve_ikas_refs(obj, table):
+    """Expand ikas's `{"__ikasRef": index}` deduplication placeholders against `table`."""
+    if isinstance(obj, list):
+        return [_resolve_ikas_refs(item, table) for item in obj]
+    if isinstance(obj, dict):
+        if "__ikasRef" in obj and table is not None:
+            return _resolve_ikas_refs(table[obj["__ikasRef"]], table)
+        return {k: _resolve_ikas_refs(v, table) for k, v in obj.items()}
+    return obj
+
+
+def _extract_storefront_config(html_text):
+    """Read `storefrontConfig` from `__IKAS_DATA__` (plain JSON or ikas's ref-compressed IIFE)."""
+    decoder = json.JSONDecoder()
+    marker = "__IKAS_DATA__ = "
+    start = html_text.find(marker)
+    if start < 0:
+        raise KeyError("__IKAS_DATA__ not found on the homepage")
+
+    tail = html_text[start + len(marker):].lstrip()
+    if tail.startswith("{"):
+        data, _ = decoder.raw_decode(tail)
+        return data["storefrontConfig"]
+
+    # Since 2026-12-30 ikas wraps __IKAS_DATA__ in `(function(p){...})({"t":[...],...})`.
+    end = html_text.find("</script>", start)
+    script = html_text[start:end] if end > start else html_text[start:]
+    cfg_key = '"storefrontConfig":'
+    cfg_idx = script.find(cfg_key)
+    if cfg_idx < 0:
+        raise KeyError("storefrontConfig not found inside __IKAS_DATA__")
+    config, _ = decoder.raw_decode(script, cfg_idx + len(cfg_key))
+    if "__ikasRef" in json.dumps(config):
+        arg_idx = script.find("})({")
+        if arg_idx >= 0:
+            payload, _ = decoder.raw_decode(script, arg_idx + 3)
+            config = _resolve_ikas_refs(config, payload.get("t"))
+    return config
+
+
 def load_storefront_config(session):
     """Homepage first (cookies), then read the public API settings from __IKAS_DATA__."""
     response = fetch_with_retry(
@@ -136,15 +176,8 @@ def load_storefront_config(session):
     if response is None:
         return None
 
-    marker = "__IKAS_DATA__ = "
-    start = response.text.find(marker)
-    if start < 0:
-        logger.error("__IKAS_DATA__ not found on the homepage")
-        return None
-
     try:
-        data, _ = json.JSONDecoder().raw_decode(response.text[start + len(marker):])
-        config = data["storefrontConfig"]
+        config = _extract_storefront_config(response.text)
         return {
             "api_url": config["apiUrl"],
             "headers": {
@@ -156,7 +189,7 @@ def load_storefront_config(session):
                 "Referer": BASE_URL + "/",
             },
         }
-    except (ValueError, KeyError) as error:
+    except (ValueError, KeyError, IndexError) as error:
         logger.error(f"Could not read the storefront config: {error}")
         return None
 

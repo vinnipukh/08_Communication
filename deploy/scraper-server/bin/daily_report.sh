@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Send a Telegram summary of one day's scraper runs:  daily_report.sh [tech|telecom|recreation] [YYYY-MM-DD]
+# Send a Telegram summary of one day's scraper runs:  daily_report.sh [tech|telecom|recreation|github] [YYYY-MM-DD]
 #
-# - tech (default): the 6 tech product scrapers and the TÜİK 04 server jobs, one line each
+# - tech (default): the 7 tech product scrapers, the TÜİK 04 server jobs, and a GitHub Actions summary
+#   (Emlakjet + TÜİK 04 Utilities latest runs and committed CSV verification)
 # - telecom: the telecom/internet/streaming/repair jobs, one line each with the
 #   row total of all their sources, plus a line per source that is missing or dropped
 # - recreation: the four TÜİK 09 jobs (rec_small, rec_medium, rec_shops, rec_dr), same layout as telecom
+# - github: standalone GitHub Actions summary (same check included at the bottom of tech)
 # - reads the status lines run_scraper.sh wrote to log.txt (default: today)
 # - counts the rows in each CSV and flags a big drop vs the day before
 # - needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env
@@ -17,13 +19,16 @@ TECH_DATA="$DATAS/08_Communication"
 STATUS_LOG="$ROOT/log.txt"
 LOCK=/tmp/scraper.lock
 DROP_PCT=20   # warn when a CSV has this many % fewer rows than the day before
+GH_REPO="${GH_REPO:-vinnipukh/08_Communication}"
+PY="${PY:-$ROOT/venv/bin/python}"
+[ -x "$PY" ] || PY="$(command -v python3 || command -v python || true)"
 
 if [ -f "$ROOT/.env" ]; then
   set -a; . "$ROOT/.env"; set +a
 fi
 
 GROUP=tech
-case "${1:-}" in tech|telecom|recreation) GROUP=$1; shift ;; esac
+case "${1:-}" in tech|telecom|recreation|github) GROUP=$1; shift ;; esac
 DAY="${1:-$(date +%F)}"
 PREV=$(date -d "$DAY -1 day" +%F)
 
@@ -40,6 +45,7 @@ TECH=(
   vatan:08_Communication/VatanComputer/vatan_computer
   "naturalgas:04_Housing/IGDAS/igdas 04_Housing/Baskentgaz/baskentgaz 04_Housing/Izmirgaz/izmirgaz"
   iski:04_Housing/ISKI/iski
+  aski:04_Housing/ASKI/aski
 )
 # Flat 08 layout: every source has its own folder under TECH_DATA; internet and repair files
 # share folders with other jobs and carry an _internet_ / _repair_ infix.
@@ -123,12 +129,208 @@ job_status() {
   esac
 }
 
+# Query GitHub Actions for the scheduled workflows (Emlakjet + TÜİK 04 Utilities) and verify
+# their committed CSVs in origin/main (falls back to the GitHub Contents API if origin/main is absent).
+# Outputs "<ok> <total>" on line 1, followed by one status line per workflow.
+github_actions_summary() {
+  if [ -z "$PY" ]; then
+    echo "0 2"
+    echo "⚠️ GitHub Actions: python not found"
+    return
+  fi
+  GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=20${GIT_SSH_KEY:+ -i $GIT_SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new}" \
+    git -C "$ROOT" fetch -q origin main 2>/dev/null || true
+  if ! "$PY" - "$ROOT" "$GH_REPO" "$DAY" "$PREV" <<'PYEOF'
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+root, repo, day, prev = sys.argv[1:5]
+IST = timezone(timedelta(hours=3))
+TOKEN = os.environ.get("GITHUB_TOKEN", "")
+
+# Active GitHub-sourced TÜİK 04 stores (İGDAŞ/Başkentgaz/İzmirgaz/İSKİ/ASKİ run on the cron server;
+# Odunmarket is paused since 2026-12-10 due to HTTP 523).
+UTILITY_STORES = [
+    ("EPDK", "EPDK/epdk"),
+    ("IZSU", "IZSU/izsu"),
+    ("Aygaz", "Aygaz/aygaz"),
+    ("Milangaz", "Milangaz/milangaz"),
+    ("Mogaz", "Mogaz/mogaz"),
+    ("Ipragaz", "Ipragaz/ipragaz"),
+    ("Armut", "Armut/armut"),
+    ("TKI", "TKI/tki"),
+    ("Odunal", "Odunal/odunal"),
+    ("Ulusoy", "Ulusoy/ulusoy"),
+    ("Komurdeposu", "Komurdeposu/komurdeposu"),
+    ("Tetik", "Tetik/tetik"),
+    ("Yakgelsin", "Yakgelsin/yakgelsin"),
+]
+
+WORKFLOWS = [
+    ("Emlakjet", "scraper_emlakjet.yml", "emlakjet"),
+    ("04_utilities", "scraper_04_utilities.yml", "utilities"),
+]
+
+
+def gh_json(path):
+    url = f"https://api.github.com/repos/{repo}/{path}"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "inflation-daily-report",
+    }
+    if TOKEN:
+        headers["Authorization"] = f"Bearer {TOKEN}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def git_blob_sizes(paths):
+    """Return {path: size_bytes} from origin/main, or None if origin/main is unavailable."""
+    res = subprocess.run(
+        ["git", "-C", root, "rev-parse", "--verify", "-q", "origin/main"],
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        return None
+    ls = subprocess.run(
+        ["git", "-C", root, "ls-tree", "-l", "origin/main", "--", *paths],
+        capture_output=True, text=True,
+    )
+    if ls.returncode != 0:
+        return {}
+    sizes = {}
+    for line in ls.stdout.splitlines():
+        if "\t" not in line:
+            continue
+        meta, path = line.split("\t", 1)
+        parts = meta.split()
+        if len(parts) >= 4 and parts[3].isdigit():
+            sizes[path] = int(parts[3])
+    return sizes
+
+
+def api_file_size(path):
+    try:
+        data = gh_json(f"contents/{path}")
+        return int(data.get("size", 0)) if isinstance(data, dict) else None
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+
+
+def file_size(sizes_cache, path):
+    """Check git tree first; double-check missing paths against the GitHub API in case origin/main is stale."""
+    if sizes_cache is not None and path in sizes_cache:
+        return sizes_cache[path]
+    try:
+        return api_file_size(path)
+    except Exception:
+        return None
+
+
+def parse_iso(ts):
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")) if ts else None
+
+
+ok = 0
+total = len(WORKFLOWS)
+lines = []
+
+for label, wf_file, kind in WORKFLOWS:
+    try:
+        data = gh_json(f"actions/workflows/{wf_file}/runs?per_page=5")
+    except Exception as exc:
+        lines.append(f"⚠️ {label}: GitHub API error ({exc})")
+        continue
+
+    runs = data.get("workflow_runs") or []
+    if not runs:
+        lines.append(f"❌ {label}: no runs found")
+        continue
+
+    latest = runs[0]
+    if latest.get("status") != "completed":
+        started = parse_iso(latest.get("run_started_at") or latest.get("created_at"))
+        rday = started.astimezone(IST).strftime("%Y-%m-%d") if started else "?"
+        lines.append(f"⏳ {label} ({rday}): {latest.get('status')}")
+        continue
+
+    started = parse_iso(latest.get("run_started_at") or latest.get("created_at"))
+    updated = parse_iso(latest.get("updated_at"))
+    rday = started.astimezone(IST).strftime("%Y-%m-%d") if started else "?"
+    dur = max(0, int((updated - started).total_seconds() // 60)) if started and updated else 0
+    conclusion = latest.get("conclusion") or "unknown"
+    stale = rday != "?" and rday < prev
+
+    if kind == "emlakjet":
+        csv_rel = f"InflationItems/Datas/04_Housing/Emlakjet/emlakjet_{rday}.csv"
+        sizes = git_blob_sizes([csv_rel])
+        size = file_size(sizes, csv_rel)
+        if conclusion != "success":
+            detail = f"{conclusion} in {dur} min"
+            detail += f" · {size / 1_048_576:.1f} MB" if size else " · CSV yok"
+            lines.append(f"❌ {label} ({rday}): {detail}")
+        elif not size:
+            lines.append(f"❌ {label} ({rday}): {conclusion} in {dur} min · CSV yok!")
+        elif size < 500_000:
+            lines.append(f"❌ {label} ({rday}): {conclusion} in {dur} min · CSV eksik ({size // 1024} KB)")
+        elif stale:
+            lines.append(f"⚠️ {label} ({rday}): son çalışma eski · {size / 1_048_576:.1f} MB")
+        else:
+            ok += 1
+            lines.append(f"✅ {label} ({rday}): OK in {dur} min · {size / 1_048_576:.1f} MB")
+    else:
+        rel_map = {
+            name: f"InflationItems/Datas/04_Housing/{prefix}_{rday}.csv"
+            for name, prefix in UTILITY_STORES
+        }
+        sizes = git_blob_sizes(list(rel_map.values()))
+        missing = [name for name, p in rel_map.items() if (file_size(sizes, p) or 0) <= 0]
+        present = len(UTILITY_STORES) - len(missing)
+        if conclusion != "success" or missing:
+            detail = f"{conclusion} in {dur} min · {present}/{len(UTILITY_STORES)} stores"
+            if missing:
+                detail += f" · eksik: {', '.join(missing)}"
+            lines.append(f"❌ {label} ({rday}): {detail}")
+        elif stale:
+            lines.append(f"⚠️ {label} ({rday}): son çalışma eski · {present}/{len(UTILITY_STORES)} stores")
+        else:
+            ok += 1
+            lines.append(f"✅ {label} ({rday}): OK in {dur} min · {present}/{len(UTILITY_STORES)} stores")
+
+print(f"{ok} {total}")
+for line in lines:
+    print(line)
+PYEOF
+  then
+    echo "0 2"
+    echo "⚠️ GitHub Actions: report helper failed"
+  fi
+}
+
 ok=0
 body=""
+gh_section=""
+gh_ok=0
+gh_total=0
 BASE="$TECH_DATA"   # where day_csv looks (telecom): flat 08 layout
 [ "$GROUP" = recreation ] && BASE="$DATAS/09_Recreation"
 
-if [ "$GROUP" = tech ]; then
+if [ "$GROUP" = github ]; then
+  title="GitHub Actions"
+  gh_out=$(github_actions_summary)
+  read -r ok total <<< "$(printf '%s\n' "$gh_out" | head -n 1)"
+  [[ "${ok:-}" =~ ^[0-9]+$ ]] || ok=0
+  [[ "${total:-}" =~ ^[0-9]+$ ]] || total=2
+  body=$(printf '%s\n' "$gh_out" | tail -n +2)$'\n'
+elif [ "$GROUP" = tech ]; then
   title="Scrapers"
   total=${#TECH[@]}
   for entry in "${TECH[@]}"; do
@@ -147,6 +349,12 @@ if [ "$GROUP" = tech ]; then
     fi
     body+="$icon $name: $note"$'\n'
   done
+  gh_out=$(github_actions_summary)
+  read -r gh_ok gh_total <<< "$(printf '%s\n' "$gh_out" | head -n 1)"
+  [[ "${gh_ok:-}" =~ ^[0-9]+$ ]] || gh_ok=0
+  [[ "${gh_total:-}" =~ ^[0-9]+$ ]] || gh_total=2
+  gh_body=$(printf '%s\n' "$gh_out" | tail -n +2)
+  gh_section=$'\n'"GitHub Actions ($gh_ok/$gh_total OK):"$'\n'"$gh_body"$'\n'
 else
   # telecom and recreation: one line per job with the row total of all its sources, plus a line
   # for each source that is missing or dropped
@@ -192,9 +400,12 @@ else
   done
 fi
 
-head="✅"; [ "$ok" -lt "$total" ] && head="⚠️"
+head="✅"
+if [ "$ok" -lt "$total" ] || [ "$gh_ok" -lt "$gh_total" ]; then
+  head="⚠️"
+fi
 disk=$(grep -E "^$DAY [0-9:]+ \[cleanup\] " "$STATUS_LOG" 2>/dev/null | tail -n 1 | sed -n 's/.*free \([0-9]*\) MB.*/\1/p')
-msg="$head $title $DAY: $ok/$total OK"$'\n\n'"$body"
+msg="$head $title $DAY: $ok/$total OK"$'\n\n'"$body""$gh_section"
 [ -n "$disk" ] && msg+=$'\n'"💾 free disk: $(( disk / 1024 )) GB"
 
 # REPORT_DRY_RUN=1: print the message instead of sending it (to check a report by hand)

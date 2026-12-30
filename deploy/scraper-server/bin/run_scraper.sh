@@ -40,6 +40,7 @@ case "$NAME" in
   # TÜİK 04 sources that time out from GitHub runner IPs (the rest run in scraper_04_utilities.yml)
   naturalgas) TIMEOUT=15m; CMD=("$PY" -u "$HOUSING/NaturalGas/scraper.py") ;;
   iski)     TIMEOUT=10m;  CMD=("$PY" -u "$HOUSING/Water/scraper.py" --source iski) ;;
+  aski)     TIMEOUT=10m;  CMD=("$PY" -u "$HOUSING/Water/scraper.py" --source aski) ;;
   # TÜİK 09 (no browser). The many short scrapers are bundled by run_group.py (one job per group,
   # each scraper with its own limit); the group timeout is just above the sum of those limits' realistic use.
   rec_small)  TIMEOUT=45m;  CMD=("$PY" -u "$RECREATION/run_group.py" small) ;;
@@ -76,7 +77,7 @@ case "$NAME" in
   gurgencler)     TIMEOUT=60m;  CMD=("$PY" -u "$CODES/Gurgencler/gurgencler_scraper.py") ;;
   gamegaraj)      TIMEOUT=20m;  CMD=("$PY" -u "$CODES/Gamegaraj/gamegaraj_scraper.py") ;;
   teknobiyotik)   TIMEOUT=45m;  CMD=("$PY" -u "$CODES/Teknobiyotik/teknobiyotik_scraper.py") ;;
-  *) echo "usage: $0 {samsung|huawei|xiaomi|pozitif|beymen|dr|vatan|pttavm|n11|telecom|internet|streaming|repair|naturalgas|iski|rec_small|rec_medium|rec_shops|rec_dr|teknosa|teknosa_full|reeder|appletr|epey|itopya|incehesap|troy|arcelik|beko|casper|getmobil|ttemagaza|akakce|sinerji|gaminggentr|turkcellpasaj|vodafonemagaza|monster|vestel|gurgencler|gamegaraj|teknobiyotik}"; exit 2 ;;
+  *) echo "usage: $0 {samsung|huawei|xiaomi|pozitif|beymen|dr|vatan|pttavm|n11|telecom|internet|streaming|repair|naturalgas|iski|aski|rec_small|rec_medium|rec_shops|rec_dr|teknosa|teknosa_full|reeder|appletr|epey|itopya|incehesap|troy|arcelik|beko|casper|getmobil|ttemagaza|akakce|sinerji|gaminggentr|turkcellpasaj|vodafonemagaza|monster|vestel|gurgencler|gamegaraj|teknobiyotik}"; exit 2 ;;
 esac
 
 cd "$ROOT" || exit 1
