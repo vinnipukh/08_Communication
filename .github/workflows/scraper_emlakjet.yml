@@ -52,11 +52,14 @@ jobs:
         run: pip install beautifulsoup4==4.15.0 lxml==6.1.3 curl-cffi==0.16.3
 
       - name: Run scraper
+        id: scrape
         env:
           WORKERS: ${{ inputs.workers || '3' }}
           START_URL: ${{ inputs.start_url }}
           MAX_PAGES: ${{ inputs.max_pages_per_scope }}
         run: |
+          day=$(date +%F)
+          echo "day=$day" >> "$GITHUB_OUTPUT"
           args=(--workers "$WORKERS" --resume)
           [ -n "$START_URL" ] && args+=(--start-url "$START_URL")
           [ -n "$MAX_PAGES" ] && args+=(--max-pages-per-scope "$MAX_PAGES")
@@ -70,8 +73,10 @@ jobs:
         env:
           START_URL: ${{ inputs.start_url }}
           MAX_PAGES: ${{ inputs.max_pages_per_scope }}
+          SCRAPE_DAY: ${{ steps.scrape.outputs.day }}
         run: |
-          f="InflationItems/Datas/04_Housing/Emlakjet/emlakjet_$(date +%F).csv"
+          day="${SCRAPE_DAY:-$(date +%F)}"
+          f="InflationItems/Datas/04_Housing/Emlakjet/emlakjet_${day}.csv"
           lines=0
           [ -f "$f" ] && lines=$(wc -l < "$f")
           if [ ! -f "$f" ] || [ "$lines" -lt 10000 ]; then
@@ -89,7 +94,7 @@ jobs:
             echo "No changes."
             exit 0
           fi
-          git commit -m "Auto-update: Emlakjet rentals $(date +%F) [skip ci]"
+          git commit -m "Auto-update: Emlakjet rentals ${day} [skip ci]"
           # other scraper workflows push to the same branch: rebase onto theirs first
           for attempt in 1 2 3 4 5; do
             git pull --rebase --quiet && git push && exit 0
