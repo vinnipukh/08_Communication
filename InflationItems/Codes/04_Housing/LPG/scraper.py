@@ -223,6 +223,7 @@ def per_city(brand: str, cities: list, wanted: set | None, fetch) -> tuple[list[
 def aygaz(client: Client, wanted: set | None, since: str | None = None):
     """Newest validity date, or with ``since`` (YYYY-MM-DD) every validity date from then on (backfill)."""
     # the page is sometimes served with empty expiryDates / cities lists (2026-10-30), so it is fetched again
+    # with a fresh session (a bad initial response can leave stale cookies that yield an empty SessionToken)
     for attempt in range(1, len(BACKOFF) + 2):
         raw = client.get(AYGAZ_PAGE).text
         m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', raw, re.S)
@@ -234,6 +235,7 @@ def aygaz(client: Client, wanted: set | None, since: str | None = None):
         log.warning("Aygaz page attempt %d: empty expiryDates / cities", attempt)
         if attempt > len(BACKOFF):
             raise RuntimeError("Aygaz: price page lists no validity dates / cities")
+        client.session = requests.Session(impersonate="chrome")
         time.sleep(BACKOFF[attempt - 1])
     dates = sorted(d["value"] for d in props["expiryDates"])
     validities = [v for v in dates if v[:10] >= since] if since else dates[-1:]
@@ -243,18 +245,45 @@ def aygaz(client: Client, wanted: set | None, since: str | None = None):
     for c in props["cities"]:
         if c["value"] not in [x[0] for x in cities]:  # "34" is listed twice (Anadolu and plain İstanbul)
             cities.append((c["value"], *plate_region(c["value"])))
-    token = client.get(AYGAZ_TOKEN).json()["Data"]["SessionToken"]
+
+    def get_token(reset_session: bool = False) -> str:
+        for attempt in range(len(BACKOFF) + 1):
+            if reset_session or attempt > 0:
+                client.session = requests.Session(impersonate="chrome")
+                client.get(AYGAZ_PAGE)
+            body = client.get(AYGAZ_TOKEN, headers={"Referer": AYGAZ_PAGE}).json()
+            tok = (body.get("Data") or {}).get("SessionToken")
+            if tok:
+                return tok
+            log.warning("Aygaz token attempt %d: empty SessionToken", attempt + 1)
+            if attempt < len(BACKOFF):
+                time.sleep(BACKOFF[attempt])
+        raise RuntimeError(f"Aygaz: no SessionToken ({json.dumps(body, ensure_ascii=False)[:200]})")
+
+    token = get_token()
+    max_token_refreshes = 2
+    refresh_count = 0
 
     def fetch(code, plate, region, validity):
+        nonlocal token, refresh_count
         params = json.dumps({"cityId": code, "validityDate": validity, "productId": "1"})
-        headers = {"X-CALL-TYPE": "68", "X-SessionToken": token,
-                   "X-PARAMS": base64.b64encode(params.encode()).decode(), "Referer": AYGAZ_PAGE}
-        body = client.get(AYGAZ_API, headers=headers).json()
-        data = body.get("Data") or {}
-        if not body.get("IsSuccess") or not data.get("Price"):
+        for attempt in range(max_token_refreshes + 1):
+            headers = {"X-CALL-TYPE": "68", "X-SessionToken": token,
+                       "X-PARAMS": base64.b64encode(params.encode()).decode(), "Referer": AYGAZ_PAGE}
+            body = client.get(AYGAZ_API, headers=headers).json()
+            data = body.get("Data") or {}
+            if body.get("IsSuccess") and data.get("Price"):
+                return [lpg_row("Aygaz", plate, region, "12 kg tüp", data["Price"], data.get("DepositPrice", ""),
+                                data["ValidityDate"][:10], AYGAZ_PAGE)]
+            # Status 428 means missing/stale session cookies (session-token, device-token, Sccke) or X-SessionToken
+            if body.get("Status") == 428 and attempt < max_token_refreshes and refresh_count < max_token_refreshes * 2:
+                refresh_count += 1
+                log.warning("Aygaz %s %s: Status 428, resetting session and refreshing token (attempt %d)",
+                            PROVINCES[plate], region, refresh_count)
+                time.sleep(BACKOFF[min(attempt, len(BACKOFF) - 1)])
+                token = get_token(reset_session=True)
+                continue
             raise RuntimeError(f"no price ({json.dumps(body, ensure_ascii=False)[:200]})")
-        return [lpg_row("Aygaz", plate, region, "12 kg tüp", data["Price"], data.get("DepositPrice", ""),
-                        data["ValidityDate"][:10], AYGAZ_PAGE)]
 
     rows, failures = [], 0
     for validity in validities:

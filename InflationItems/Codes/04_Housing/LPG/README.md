@@ -67,6 +67,11 @@ list is shared with other Aygaz products.
 - `Aygaz page attempt N: empty expiryDates / cities` — the Aygaz price page is sometimes served with empty
   lists (2026-10-30: the run died with `list index out of range`, no `aygaz_2026-10-30.csv`); the page is
   fetched again after 2 / 5 / 10 s, then the brand fails with `price page lists no validity dates / cities`.
+- Aygaz `Status: 428` / empty `SessionToken` — the proxy rejects requests when the cookies set by `/fiyatlar/tupgaz`
+  (`session-token`, `device-token`, `Sccke`) or `X-SessionToken` are missing or stale, and `/api/session-token`
+  can return an empty `SessionToken` after an empty-list page response (seen 2026-12-31). `aygaz()` now resets the
+  session on empty `expiryDates / cities`, retries empty `SessionToken` responses with a fresh session, and resets
+  the session + refreshes the token on `Status: 428` (bounded per city and per run).
 - Mogaz İstanbul Avrupa (code 341) is not requested: Mogaz always answered an empty price for it (its own form
   shows nothing either), so Mogaz İstanbul is Anadolu only (`MOGAZ_SKIP` in scraper.py).
 - `Aygaz: __NEXT_DATA__ not found` / `Milangaz: <select id='iller'> not found` / `Mogaz: city / expiryDate
