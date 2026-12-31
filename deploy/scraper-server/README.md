@@ -176,10 +176,10 @@ yılın Aralık fiyatlarını yazar (uyarı, hata değil).
 ## Telegram özeti
 
 `bin/daily_report.sh [tech|telecom|recreation|github] [YYYY-MM-DD]` günün `log.txt` satırlarını okur, her işin CSV satırlarını sayar
-ve dünküne göre %20+ düşüşü işaretler. `tech` 7 teknoloji işi (xiaomi dahil) + `naturalgas` + `iski` + `aski` ve sonundaki
-**GitHub Actions** bölümünü (Emlakjet ve 04 Utilities iş akışlarının son çalışma durumu, süresi ve `origin/main`'deki CSV kontrolü) içerir;
+ve dünküne göre %20+ düşüşü işaretler. `tech` 7 teknoloji işi (xiaomi dahil) + `naturalgas` + `iski` + `aski` özetidir;
 `telecom` 4 telecom işi, `recreation` 4 TÜİK 09 işi (`rec_*`; telecom gibi her kaynak için satır sayısı ve düşüş uyarısı),
-`github` ise sadece GitHub Actions özetidir. `REPORT_DRY_RUN=1` iken
+`github` ise GitHub Actions özetidir (Emlakjet ve 04 Utilities iş akışlarının son çalışma durumu, süresi ve `origin/main`'deki
+CSV kontrolü; 09:00 ve 16:00'daki iş akışları bittikten sonra **16:45**'te `crontab.txt` üzerinden çalışır). `REPORT_DRY_RUN=1` iken
 mesajı göndermez, ekrana yazar (elle kontrol için). Sunucudaki `telegram-report-local` bloğuna bir kere şu satır eklenir
 (en kötü durumda son iş 23:47'de biter):
 

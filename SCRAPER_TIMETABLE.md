@@ -23,7 +23,7 @@ Setup, measured durations and operations: `deploy/scraper-server/README.md`. Job
 The server pushes each job's CSVs to `main` itself (`deploy/scraper-server/bin/push_data.sh`, enabled with
 `GIT_PUSH=1`): `InflationItems/Datas/08_Communication/`, `InflationItems/Datas/09_Recreation/` and, from
 `04_Housing/`, only `IGDAS`, `Baskentgaz`, `Izmirgaz` and `ISKI`. A Telegram summary of each day's runs (`deploy/scraper-server/bin/daily_report.sh`) goes
-out at 06:50 (tech + 04 jobs) and 12:10 (telecom jobs). Each job starts only after the previous one's timeout
+out from `run_queue.sh` after `tech` / `telecom` / `recreation` finish, and `daily_report.sh github` runs via cron at **16:45 Istanbul** (after 09:00 `04_utilities` and 16:00 `Emlakjet` finish). Each job starts only after the previous one's timeout
 (+2 min kill grace) plus at least 8 min has passed, so a job that hits its timeout never delays the next one. The eleven 08 scrapers also have GitHub Actions workflows (`scraper_<name>.yml`), now manual-only
 (`workflow_dispatch`, schedule removed 2026-10-27 so the two sources don't write the same files). Each one
 calls `_communication_scraper.yml`. That workflow installs `deploy/scraper-server/requirements.txt`, runs the server's

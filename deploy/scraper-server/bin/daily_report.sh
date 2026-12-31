@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Send a Telegram summary of one day's scraper runs:  daily_report.sh [tech|telecom|recreation|github] [YYYY-MM-DD]
 #
-# - tech (default): the 7 tech product scrapers, the TÜİK 04 server jobs, and a GitHub Actions summary
-#   (Emlakjet + TÜİK 04 Utilities latest runs and committed CSV verification)
+# - tech (default): the 7 tech product scrapers and the TÜİK 04 server jobs (GitHub Actions runs later
+#   in the day, so it is reported by `daily_report.sh github` via cron at 16:45 Istanbul)
 # - telecom: the telecom/internet/streaming/repair jobs, one line each with the
 #   row total of all their sources, plus a line per source that is missing or dropped
 # - recreation: the four TÜİK 09 jobs (rec_small, rec_medium, rec_shops, rec_dr), same layout as telecom
-# - github: standalone GitHub Actions summary (same check included at the bottom of tech)
+# - github: standalone GitHub Actions summary (Emlakjet + TÜİK 04 Utilities latest runs and CSV check)
 # - reads the status lines run_scraper.sh wrote to log.txt (default: today)
 # - counts the rows in each CSV and flags a big drop vs the day before
 # - needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env
@@ -349,12 +349,6 @@ elif [ "$GROUP" = tech ]; then
     fi
     body+="$icon $name: $note"$'\n'
   done
-  gh_out=$(github_actions_summary)
-  read -r gh_ok gh_total <<< "$(printf '%s\n' "$gh_out" | head -n 1)"
-  [[ "${gh_ok:-}" =~ ^[0-9]+$ ]] || gh_ok=0
-  [[ "${gh_total:-}" =~ ^[0-9]+$ ]] || gh_total=2
-  gh_body=$(printf '%s\n' "$gh_out" | tail -n +2)
-  gh_section=$'\n'"GitHub Actions ($gh_ok/$gh_total OK):"$'\n'"$gh_body"$'\n'
 else
   # telecom and recreation: one line per job with the row total of all its sources, plus a line
   # for each source that is missing or dropped

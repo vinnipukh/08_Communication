@@ -8,4 +8,6 @@
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 30 0 * * * @ROOT@/bin/run_queue.sh >> @ROOT@/log.txt 2>&1
+# After both GitHub Actions workflows finish: 04_utilities (09:00, ~10 min) and Emlakjet (16:00, ~2-22 min).
+45 16 * * * @ROOT@/bin/daily_report.sh github >> @ROOT@/log.txt 2>&1
 # END inflation-scrapers
