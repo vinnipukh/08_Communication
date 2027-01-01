@@ -313,18 +313,28 @@ def table_rows(table) -> list[list[str]]:
 
 def izmirgaz(client: Client) -> list[dict]:
     soup = BeautifulSoup(client.request("GET", IZMIRGAZ_KONUT).content.decode("utf-8"), "lxml")
-    tables = {}  # (kademe, "m3" | "kwh") -> first data row as {header: value}
+    expected = {(1, "m3"), (1, "kwh"), (2, "m3"), (2, "kwh")}
+    tables, headers = {}, set()  # (kademe, "m3" | "kwh") -> first data row as {header: value}
     for table in soup.find_all("table"):
         # heading "<b>Konut Tüketicileri Kademe-2 <p>(m³)</p></b>": lxml cuts the unit off the <b>, so the
         # unit comes from the table's own "Gaz Alım Fiyatı (TL/m³ )" / "(TL/Kwh)" header
         heading = table.find_previous(string=re.compile(r"Konut Tüketicileri\s+Kademe-\d"))
         rows = table_rows(table)
+        if not rows:
+            continue
         unit = next((re.search(r"TL\s*/\s*(m³|kwh)", h, re.I) for h in rows[0] if h.startswith("Gaz Alım")), None)
-        if not heading or not unit or len(rows) < 2:
+        if not heading or not unit:
             continue
         key = (int(re.search(r"Kademe-(\d)", heading).group(1)), "m3" if unit.group(1) == "m³" else "kwh")
-        tables.setdefault(key, dict(zip(rows[0], rows[1])))
-    if set(tables) != {(1, "m3"), (1, "kwh"), (2, "m3"), (2, "kwh")}:
+        headers.add(key)
+        if len(rows) >= 2:
+            tables.setdefault(key, dict(zip(rows[0], rows[1])))
+    if not tables and expected <= headers:
+        # On 1 Jan (seen 2027-01-01) konut.php renders all four tables with headers only until the new
+        # year's tariffs are entered in İzmirgaz's database.
+        log.warning("İzmirgaz konut.php: tariff tables have no data rows yet (new period not published); skipping")
+        return []
+    if set(tables) != expected:
         raise RuntimeError(f"İzmirgaz konut.php: tariff tables changed, found {sorted(tables)}")
 
     def col(row: dict, prefix: str) -> str:
@@ -356,7 +366,7 @@ def izmirgaz_fees(client: Client) -> list[dict]:
             valid_from = f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
         for table in soup.find_all("table"):
             for cells in table_rows(table):
-                if len(cells) == 2 and re.fullmatch(r"[\d.,]+", cells[1]):
+                if len(cells) == 2 and re.fullmatch(r"[\d.,]+(?:\s*TL)?", cells[1], re.I):
                     rows.append({"label": cells[0], "price": tr_number(cells[1]), "url": url})
     if not valid_from or not any(r["label"].startswith("Abone Bağlantı Bedeli") for r in rows):
         raise RuntimeError(f"İzmirgaz fee pages changed: valid_from={valid_from}, rows={[r['label'] for r in rows]}")

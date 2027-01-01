@@ -471,6 +471,9 @@ def gibirnet_prepaid(f):
     url = GIBIRNET + "/on-odeme-formu"
     html = f.get(url)
     text = re.sub(r"\s+", " ", BeautifulSoup(html, "html.parser").get_text(" ", strip=True))
+    if re.search(r"Peşin ödeme geçici olarak kapalı|Peşin ödeme işlemlerine kısa bir süre ara verdik", text, re.I):
+        log.info("gibirnet: prepaid campaign temporarily closed, skipped")
+        return []
     expiry = re.search(r"Kampanya\s+(\d{2})\.(\d{2})\.(\d{4})\s+tarihine kadar geçerlidir", text)
     if not expiry:
         raise Blocked("gibirnet: prepaid campaign expiry date not found")

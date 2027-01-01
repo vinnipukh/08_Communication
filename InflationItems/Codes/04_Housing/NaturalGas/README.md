@@ -93,6 +93,8 @@ Kademe-1 plus the fee rows (4 rows a day in 2025, 10 in 2026).
 - `household (ABONE 0-75.000) row not found` — the PDF layout changed; print
   `PdfReader(...).pages[0].extract_text()` and adjust the regex in `baskent_pdf()`.
 - `İzmirgaz konut.php: tariff tables changed` — the "Konut Tüketicileri Kademe-1/2" tables moved or were renamed.
+- `İzmirgaz konut.php: tariff tables have no data rows yet` (warning) — on 1 Jan (seen 2027-01-01) the page renders all four tariff table headers with zero data rows until the new year's rows are entered in İzmirgaz's database; the scraper skips İzmirgaz gas rows and still writes the fee rows and the other distributors.
+- İzmirgaz fee cells may include a trailing `TL` (introduced in the 2027 fee tables alongside bare numbers); `izmirgaz_fees()` accepts both.
 - Needs `curl_cffi`, `beautifulsoup4`, `lxml`, `pypdf`, `certifi` (`requirements.txt`).
 - Git Bash on Windows garbles Turkish output; set `PYTHONIOENCODING=utf-8`.
 
